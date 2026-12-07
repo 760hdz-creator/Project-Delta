@@ -222,3 +222,12 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   maxres1-3 thumbnails). RAS interior matches; Geonosis close after the fog fix.
 - RC_SHOTPREFIX=<prefix> (screenshot path), RC_NULLDUMP=1 (dump esi object at a null call).
 - Main surface is 720x480.
+
+## Sweep result + bump-map fix (2026-12-07 ~11 AM)
+- Full sweep (New Game path): all 78 maps OK. DM_Canyon froze once in its load (no frames after the .ctm open), then
+  loaded fine on a rerun: intermittent, watch for it.
+- Marbled armor/weapons/world: TF_R6G5B5 and TF_G8B8 come after the DXT kinds in TexFmt, so `kind >= TF_DXT1`
+  treated L6V5U5 bump maps as DXT blocks. Fixed with is_dxt(). Bump matrix registers 0x1B28.. are m00 m01 m11 m10.
+  RC_BUMPSCALE=0 disables the bump offset (debug); captures log "bumpN mat ...".
+- Cube map in a 2D stage (06670C2D on RAS_02D..03B) now samples face +X instead of white.
+- Not done: bloom/glow compared with the reference; the DM_Canyon intermittent load freeze.

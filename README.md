@@ -73,7 +73,8 @@ Early, but the game runs. Tested on Windows 11.
 | Main menu, New Game | Works ("Sign in failed" is expected: no Xbox Live) |
 | Prologue (Kamino) | Intro cinematic, hangar and squad, gunship briefing |
 | Geonosis (first mission) | Loads and plays at 55-60 fps |
-| Later missions | Not tried yet |
+| All 78 maps | Every campaign, multiplayer and briefing map loads (map sweep, `tools/level_sweep.py`) |
+| Rendering | Bump-mapped armor, weapons and world, fog, gamma ramp; compared with Xbox footage |
 | Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
 | Movies (XMV) | Menu and intro movies play |
 | Installer, launcher, release | Not yet |
@@ -88,7 +89,7 @@ Early, but the game runs. Tested on Windows 11.
 
 ![Gunship briefing](docs/images/briefing.jpg)
 
-![Geonosis](docs/images/geonosis.jpg)
+![Delta Squad on Geonosis](docs/images/geonosis.jpg)
 
 </div>
 
