@@ -1003,14 +1003,28 @@ void ControlsTab(ImVec2 a, ImVec2 b)
     ImGui::SetCursorScreenPos(V(a.x + S(14) + colW + S(12), y));
     SwitchCard("Controllers", colW, 2, [](float w) {
         IniSwitch("c_p2", "Second controller (port 2)", "RC_PADS", "2", false, w);
-        bool info = true;
-        (void)info;
-        ImGui::PushFont(g_fUiSm);
-        ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+        // RC_GLYPHS (runtime/src/hle.c): which buttons the game's prompts show
+        static const Choice icons[] = {{"Match my controller (default)", ""}, {"Xbox", "xbox"}, {"PlayStation", "playstation"},
+                                       {"Nintendo", "nintendo"}, {"Keyboard", "keyboard"}, {"Original Xbox", "original"}};
+        const std::string cur = Ini("RC_GLYPHS");
+        int sel = 0;
+        for (int i = 0; i < 6; i++)
+            if (cur == icons[i].value) sel = i;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + S(4));
-        ImGui::TextUnformatted("Xbox, PlayStation, Switch and most other pads work.");
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Button icons");
+        ImGui::SameLine(S(130));
+        ImGui::SetNextItemWidth(w - S(134));
+        if (ImGui::BeginCombo("##glyphs", icons[sel].label)) {
+            for (int i = 0; i < 6; i++)
+                if (ImGui::Selectable(icons[i].label, i == sel)) {
+                    SetIni("RC_GLYPHS", icons[i].value);
+                    AddLog(std::string("Button icons: ") + icons[i].label, Cyan(0.8f));
+                    Play(g_sBlip);
+                }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) g_overInteractive = true;
     });
     y += S(40) + 2 * S(31) + S(8) + S(16);
     Text(dl, g_fMonoSm, V(a.x + S(14), y), kMuted, "KEYBOARD (PLAYER 1)", S(1.0f));
@@ -1018,7 +1032,7 @@ void ControlsTab(ImVec2 a, ImVec2 b)
     struct K { const char *key, *pad; };
     static const K keys[] = {{"W A S D", "Left stick (move)"}, {"I J K L", "Right stick (look)"}, {"Arrow keys", "D-pad (squad orders)"},
                              {"Enter", "START"}, {"Backspace", "BACK"}, {"Z", "A"}, {"X", "B"}, {"C", "X"}, {"V", "Y"},
-                             {"F", "Black"}, {"G", "White"}, {"Q", "Left trigger"}, {"E", "Right trigger"}, {"F1 / Esc", "Recomp settings menu"}};
+                             {"F", "Black (RB)"}, {"G", "White (LB)"}, {"Q", "Left trigger"}, {"E", "Right trigger"}, {"F1 / Esc", "Recomp settings menu"}};
     const int n = int(sizeof keys / sizeof keys[0]);
     const float rowH = S(28);
     for (int i = 0; i < n; i++) {

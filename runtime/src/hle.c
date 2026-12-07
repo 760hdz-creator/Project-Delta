@@ -81,13 +81,49 @@ static const int kb_analog[8] = {'Z', 'X', 'C', 'V', 'F', 'G', 'Q', 'E'};
 /* host XINPUT_STATE: dwPacketNumber, wButtons, bLeftTrigger, bRightTrigger, sThumbLX LY RX RY */
 typedef struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } HostXState;
 
+/* Button icons (rt.h GLY_*): the game's A B X Y Black White icons follow the controller in use. Auto: the device
+ * that last gave input on port 0 (a pad, or the keyboard) picks the set. RC_GLYPHS forces one. */
+volatile uint8_t g_glyph[6];
+static void pick_glyphs(int pad_present, int pad_used, int kb_used) {
+    static int mode = -1, last = -1;   /* last: -1 none yet, 0 pad, 1 keyboard */
+    if (mode < 0) {
+        const char *e = getenv("RC_GLYPHS");
+        mode = !e || !*e ? 0 : !strcmp(e, "xbox") ? 1 : !strcmp(e, "playstation") ? 2 : !strcmp(e, "nintendo") ? 3 :
+               !strcmp(e, "keyboard") ? 4 : !strcmp(e, "original") ? 5 : 0;
+    }
+    if (pad_used) last = 0;
+    else if (kb_used) last = 1;
+    int labels[4], style = pad_sdl_style(0, labels), set;
+    if (mode) set = mode;
+    else if (last == 1 || (last < 0 && !pad_present)) set = 4;   /* no pad yet: the keyboard */
+    else set = style == PAD_STYLE_PS ? 2 : style == PAD_STYLE_NINTENDO ? 3 : 1;
+    uint8_t g[6] = {0};
+    if (set == 2) {
+        g[0] = GLY_PS_CROSS; g[1] = GLY_PS_CIRCLE; g[2] = GLY_PS_SQUARE; g[3] = GLY_PS_TRIANGLE; g[4] = GLY_R1; g[5] = GLY_L1;
+    } else if (set == 3) {
+        /* SDL buttons are by position (south = the game's A); a Nintendo pad prints B there. Labels from SDL when
+         * known, else the Switch layout */
+        static const uint8_t sw[4] = {GLY_N_B, GLY_N_A, GLY_N_Y, GLY_N_X};
+        for (int i = 0; i < 4; i++)
+            g[i] = mode != 3 && labels[i] >= 1 && labels[i] <= 4 ? (uint8_t)(GLY_N_A + labels[i] - 1) : sw[i];
+        g[4] = GLY_R; g[5] = GLY_L;
+    } else if (set == 4) {
+        g[0] = GLY_K_Z; g[1] = GLY_K_X; g[2] = GLY_K_C; g[3] = GLY_K_V; g[4] = GLY_K_F; g[5] = GLY_K_G;
+    } else if (set == 1) {   /* today's Xbox pads: A B X Y as on the original, Black/White are now RB/LB */
+        g[4] = GLY_RB; g[5] = GLY_LB;
+    }
+    for (int i = 0; i < 6; i++) g_glyph[i] = g[i];
+}
+
 /* guest XINPUT_STATE: dwPacketNumber, wButtons, bAnalogButtons[8] (A B X Y BLACK WHITE LT RT), sThumbLX LY RX RY */
 volatile int g_invert_x = -1, g_invert_y = -1;   /* set by the F1 menu (-1: RC_INVERTX / RC_INVERTY) */
 static void fill_state(uint32_t dst, int port) {
     HostXState h;
     memset(&h, 0, sizeof h);
     host_xinput_init();
-    if (host_get_state) host_get_state((DWORD)port, &h);
+    int pad_present = host_get_state && host_get_state((DWORD)port, &h) == 0;
+    int pad_used = h.buttons || h.lt > 40 || h.rt > 40 || h.lx > 12000 || h.lx < -12000 || h.ly > 12000 ||
+                   h.ly < -12000 || h.rx > 12000 || h.rx < -12000 || h.ry > 12000 || h.ry < -12000;
     uint16_t b = h.buttons;
     /* host: up 1, down 2, left 4, right 8, start 0x10, back 0x20, LS 0x40, RS 0x80, LB 0x100, RB 0x200,
      * A 0x1000, B 0x2000, X 0x4000, Y 0x8000. Guest digital: same low byte. LB/RB -> White/Black. */
@@ -99,8 +135,12 @@ static void fill_state(uint32_t dst, int port) {
         extern volatile int g_menu_req;
         g_menu_req = 1;
     }
+    int kb_used = 0;
     if (port == 0 && our_focus()) {
-        int typing = kbd_typing();   /* text entry polling the keyboard: only the arrows still act as the D-pad */
+        int typing = kbd_typing();
+        for (int i = 0; i < 6 && !typing; i++) kb_used |= key(kb_dpad[i]);
+        for (int i = 0; i < 8 && !typing; i++) kb_used |= key(kb_analog[i]);
+        kb_used |= !typing && (key('W') || key('A') || key('S') || key('D') || key('I') || key('J') || key('K') || key('L'));   /* text entry polling the keyboard: only the arrows still act as the D-pad */
         for (int i = 0; i < (typing ? 4 : 6); i++) if (key(kb_dpad[i])) buttons |= 1u << i;
         for (int i = 0; i < 8 && !typing; i++) if (key(kb_analog[i])) analog[i] = 255;
         if (typing) goto kb_done;
@@ -158,6 +198,7 @@ static void fill_state(uint32_t dst, int port) {
             else { extern volatile int g_menu_req; g_menu_req = 1; evs[port][i].t = -1e9; }   /* MENU: once */
         }
     }
+    if (port == 0) pick_glyphs(pad_present, pad_used, kb_used);
     WR32(dst, ++packet);
     WR16(dst + 4, buttons);
     memcpy(g_mem + dst + 6, analog, 8);

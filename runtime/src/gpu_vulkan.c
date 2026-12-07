@@ -820,6 +820,7 @@ typedef struct {
     uint32_t last_frame, born;   /* born: frame of the last upload */
     int w, h, levels;
     int hd;           /* HD pack texture: 1 + pack index once loaded, -(1 + index) while waiting for upload budget */
+    int glyph;        /* one of the game's button icons: 1 + index in g_glyph (A B X Y Black White), else 0 */
     Img im;
 } TexEntry;
 #define TEX_CACHE 4096
@@ -963,6 +964,7 @@ static HdMemo hd_memo[1 << 14];
 #define HD_WAIT (-2)   /* hd_match: still being matched */
 static int hd_match(const TexEntry *e, TexFmt f, uint64_t hsh) {
     int i8 = f.kind == TF_I8;   /* palettized: the exact PS2 hashes (hdtex_find_indexed); others: by picture */
+    hdtex_kind_dxt5 = TF_DXT5;
     if (!hdtex_enabled() || (!f.swizzled && !is_dxt(f.kind)) || e->w > 4096 || e->h > 4096 ||
         (i8 ? (e->w < 4 || e->h < 4 || !e->pal_len) : (e->w < 32 || e->h < 32)))
         return -1;
@@ -1046,7 +1048,7 @@ static int create_hd(TexEntry *e, int idx) {
         if (lw < 4 || lh < 4) break;
         uint32_t bw = (uint32_t)lw / 4, bh = (uint32_t)lh / 4, sz = bw * bh * bsz;
         if (src + sz > len) break;
-        if (kind == TF_DXT5)   /* PS2 packs keep GS alpha (0x80 = opaque): double the endpoints of each alpha block */
+        if (kind == TF_DXT5 && !hdtex_exact())   /* PS2 packs keep GS alpha (0x80 = opaque): double the endpoints of each alpha block */
             for (uint32_t k = 0; k < bw * bh; k++) {
                 uint8_t *b = file + src + k * 16;
                 int a0 = b[0] * 2, a1 = b[1] * 2, eight = b[0] > b[1];
@@ -1098,7 +1100,68 @@ static int create_hd(TexEntry *e, int idx) {
 /* F10 toggles the HD pack on and off; RC_SHOTAB=1 renders the frame after each RC_SHOT frame without it */
 volatile int g_hd_hidden;
 static int hd_shot_ab = -1, shot_every = -1;
+/* ---- button icons for other controllers (rt.h GLY_*, hle.c picks them). The game's six icon textures
+ * (HUDTextures.utx Icons.AButton ..., DXT5 32 x 32 and its 16 x 16 level) are known by the CRC32 of their level 0. */
+#include "glyphs.h"
+static const struct { uint32_t crc; int icon; } glyph_crcs[] = {
+    {0xd9c3d815, 0}, {0x0c0c1138, 0}, {0x819b1533, 1}, {0xd6eeb6c8, 1}, {0x151073c6, 2}, {0xb3065720, 2},
+    {0xe2c38e51, 3}, {0x2eb1135d, 3}, {0x02d34beb, 4}, {0xaccc59b4, 4}, {0xacdfc37f, 5}, {0x6765345c, 5},
+};
+static uint32_t crc32_buf(const uint8_t *p, uint32_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1))); }
+    return ~c;
+}
+static int glyph_icon(TexFmt f, int w, int h, uint32_t addr) {
+    if (f.kind != TF_DXT5 || w != h || (w != 32 && w != 16)) return 0;
+    uint32_t crc = crc32_buf(g_mem + addr, (uint32_t)(w / 4) * (h / 4) * 16);
+    for (size_t i = 0; i < sizeof glyph_crcs / sizeof glyph_crcs[0]; i++)
+        if (glyph_crcs[i].crc == crc) return 1 + glyph_crcs[i].icon;
+    return 0;
+}
+static Img glyph_imgs[GLYPH_COUNT + 1];
+static VkImageView glyph_view(int g) {
+    if (g <= 0 || g > GLYPH_COUNT) return 0;
+    Img *im = &glyph_imgs[g];
+    if (im->img) return im->view;
+    Frame *fr = &frames[fi];
+    VkBufferImageCopy regions[8];
+    int nl = 0;
+    static uint32_t lvl[GLYPH_SIZE * GLYPH_SIZE], half[GLYPH_SIZE * GLYPH_SIZE / 4];
+    memcpy(lvl, glyph_rgba[g - 1], sizeof lvl);
+    for (int s = GLYPH_SIZE; s >= 1 && nl < 8; s /= 2) {   /* full mip chain, box filtered */
+        VkDeviceSize off;
+        uint32_t *p = ring_alloc(&fr->stage, (VkDeviceSize)s * s * 4, 16, &off);
+        if (!p) return 0;
+        memcpy(p, lvl, (size_t)s * s * 4);
+        regions[nl] = (VkBufferImageCopy){off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)nl, 0, 1}, {0, 0, 0},
+                                          {(uint32_t)s, (uint32_t)s, 1}};
+        nl++;
+        int t = s / 2;
+        for (int y = 0; y < t; y++)
+            for (int x = 0; x < t; x++) {
+                uint32_t a = lvl[2 * y * s + 2 * x], b = lvl[2 * y * s + 2 * x + 1], c = lvl[(2 * y + 1) * s + 2 * x],
+                         d = lvl[(2 * y + 1) * s + 2 * x + 1], o = 0;
+                for (int ch = 0; ch < 32; ch += 8)
+                    o |= (((a >> ch & 255) + (b >> ch & 255) + (c >> ch & 255) + (d >> ch & 255) + 2) / 4) << ch;
+                half[y * t + x] = o;
+            }
+        memcpy(lvl, half, (size_t)t * t * 4);
+    }
+    if (!img_create(im, GLYPH_SIZE, GLYPH_SIZE, (uint32_t)nl, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+    barrier(fr->up, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(fr->up, fr->stage.buf, im->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)nl, regions);
+    barrier(fr->up, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fr->up_used = 1;
+    return im->view;
+}
+
 static VkImageView tex_view(TexEntry *e) {
+    if (e->glyph && g_glyph[e->glyph - 1]) {
+        VkImageView gv = glyph_view(g_glyph[e->glyph - 1]);
+        if (gv) return gv;
+    }
     if (hd_shot_ab < 0) { const char *a = getenv("RC_SHOTAB"); hd_shot_ab = a && *a == '1'; }
     /* frame_no counts flips: while frame N+1 is drawn, frame_no is still N */
     int off = g_hd_hidden || (hd_shot_ab && shot_every > 0 && frame_no % (uint32_t)shot_every == 0);
@@ -1318,6 +1381,7 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
             }
         old_e->hash = hsh; old_e->last_frame = old_e->born = frame_no;
         if (!create_texture(old_e, f, levels, palette)) return 0;
+        old_e->glyph = glyph_icon(f, w, h, addr);
         return old_e->im.view;
     }
     TexEntry *v = &tcache[slot];
@@ -1349,6 +1413,7 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
     v->hash = hsh; v->last_frame = v->born = frame_no; v->levels = levels;
     v->hd = 0;
     if (!create_texture(v, f, levels, palette)) return 0;
+    v->glyph = glyph_icon(f, w, h, addr);
     addr_slot[aslot] = v;
     int hdi = hd_match(v, f, hsh);   /* HD pack (RC_HDTEX): replaces the image now, or on a later frame */
     if (hdi == HD_WAIT) v->hd = INT_MIN;

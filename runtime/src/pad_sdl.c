@@ -31,7 +31,10 @@ typedef Uint32 SDL_JoystickID;
 typedef struct SDL_Gamepad SDL_Gamepad;
 typedef struct SDL_Joystick SDL_Joystick;
 typedef struct SDL_GUID { Uint8 data[16]; } SDL_GUID;
-typedef int SDL_GamepadButton, SDL_GamepadAxis, SDL_JoystickType;
+typedef int SDL_GamepadButton, SDL_GamepadAxis, SDL_JoystickType, SDL_GamepadType, SDL_GamepadButtonLabel;
+enum { SDL_GAMEPAD_TYPE_PS3 = 4, SDL_GAMEPAD_TYPE_PS4, SDL_GAMEPAD_TYPE_PS5, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO,
+       SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT,
+       SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR };
 enum { SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
        SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_GUIDE, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_STICK,
        SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
@@ -97,7 +100,9 @@ typedef struct SDL_VirtualJoystickDesc {
     X(bool, DetachVirtualJoystick, (SDL_JoystickID))                                        \
     X(bool, SetJoystickVirtualButton, (SDL_Joystick *, int, bool))                          \
     X(bool, SetJoystickVirtualAxis, (SDL_Joystick *, int, Sint16))                          \
-    X(bool, SetJoystickVirtualHat, (SDL_Joystick *, int, Uint8))
+    X(bool, SetJoystickVirtualHat, (SDL_Joystick *, int, Uint8))                            \
+    X(SDL_GamepadType, GetGamepadType, (SDL_Gamepad *))                                     \
+    X(SDL_GamepadButtonLabel, GetGamepadButtonLabel, (SDL_Gamepad *, SDL_GamepadButton))
 
 #define DECL(r, n, a) r (SDLCALL *n) a;
 static struct { SDL_FUNCS(DECL) } S;
@@ -106,6 +111,7 @@ static struct { SDL_FUNCS(DECL) } S;
 static SDL_Gamepad *pads[MAX_PADS];
 static uint32_t packets[MAX_PADS];
 static struct { Uint16 lo, hi; uint64_t at; } rumble[MAX_PADS];
+static struct { int style, labels[4]; } styles[MAX_PADS];   /* read once when the pad is opened (pad_sdl_style) */
 static SDL_JoystickID generic_done[64];
 static int n_generic_done;
 static int state = -1;   /* -1 not tried, 0 unavailable, 1 ready */
@@ -138,6 +144,23 @@ static void map_generic(SDL_JoystickID id) {
     S.AddGamepadMapping(m);
 }
 
+/* face-button labels and family of pad k (button icons: hle.c) */
+static void read_style(int k) {
+    static const SDL_GamepadButton face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
+                                              SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
+    int t = S.GetGamepadType(pads[k]), ps = 0;
+    for (int i = 0; i < 4; i++) {
+        styles[k].labels[i] = S.GetGamepadButtonLabel(pads[k], face[i]);
+        ps |= styles[k].labels[i] >= 5;
+    }
+    styles[k].style = ps || (t >= SDL_GAMEPAD_TYPE_PS3 && t <= SDL_GAMEPAD_TYPE_PS5) ? PAD_STYLE_PS :
+                      t >= SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO && t <= SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR ?
+                      PAD_STYLE_NINTENDO : PAD_STYLE_XBOX;
+    LOG("[input] pad %d buttons: %s (labels %d %d %d %d)\n", k + 1,
+        styles[k].style == PAD_STYLE_PS ? "PlayStation" : styles[k].style == PAD_STYLE_NINTENDO ? "Nintendo" : "Xbox",
+        styles[k].labels[0], styles[k].labels[1], styles[k].labels[2], styles[k].labels[3]);
+}
+
 static void scan(void) {
     uint64_t t = now_ms();
     if (t < next_scan) return;
@@ -167,6 +190,7 @@ static void scan(void) {
                         S.SetGamepadPlayerIndex(pads[k], k);
                         packets[k] = 0;
                         memset(&rumble[k], 0, sizeof rumble[k]);
+                        read_style(k);
                         LOG("[input] pad %d: %s (%04X:%04X)\n", k + 1, nm ? nm : "?", S.GetGamepadVendor(pads[k]),
                             S.GetGamepadProduct(pads[k]));
                     }
@@ -418,6 +442,11 @@ static int init_real(void) {
     const char *t = getenv("RC_PADTEST");
     if (t && *t == '1') pad_selftest();
     return 1;
+}
+
+int pad_sdl_style(uint32_t port, int labels[4]) {
+    for (int i = 0; i < 4; i++) labels[i] = port < MAX_PADS && state == 1 && pads[port] ? styles[port].labels[i] : 0;
+    return port < MAX_PADS && state == 1 && pads[port] ? styles[port].style : PAD_STYLE_XBOX;
 }
 
 #ifndef __ANDROID__

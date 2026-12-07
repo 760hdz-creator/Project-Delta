@@ -17,3 +17,5 @@ typedef void (*HdDecode)(const uint8_t *raw, int kind, int bpp, int w, int h, co
 void hdtex_submit_raw(uint64_t key, uint8_t *raw, size_t raw_len, int kind, int bpp, int i8, int w, int h,
                       const uint32_t *pal, uint32_t pal_len, HdDecode dec);
 int hdtex_file(int pack, uint8_t **buf, size_t *len);       /* 1 = file handed over (caller frees), 0 = later */
+extern int hdtex_kind_dxt5;   /* set by the caller: its kind number for DXT5 (the Xbox alpha mask, hdtex.c) */
+int hdtex_exact(void);        /* 1: index.txt (exact CRC) pack, 0: picture-matched pack */

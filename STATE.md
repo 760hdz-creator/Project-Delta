@@ -264,3 +264,26 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   Full-screen 2D (movies, fades) stretch. 0x11C40D (fov 85 scalar, maybe LOD) untouched.
 - RC_TANLOG=1 logs fptan sites and a run of consecutive calls.
 - User (2026-12-07): do NOT release anything; only push.
+
+## Controller button icons + HD alpha mask (2026-12-07 ~6:00 PM)
+- Every controller was already supported (pad_sdl.c, SDL3.dll + gamecontrollerdb.txt shipped by package.py; dev out/
+  has no SDL3.dll, so dev runs use XInput).
+- Button icons: the prompts' "@" and the menu hints draw HUDTextures.utx Icons.AButton/BButton/XButton/Ybutton/
+  Blackbutton/Whitebutton (DXT5 32x32 + 16x16 level). gpu_vulkan.c knows them by CRC32 of level 0 (glyph_crcs),
+  TexEntry.glyph; tex_view() returns glyph_view(g_glyph[icon]) instead. Art: tools/glyphs.py -> runtime/src/glyphs.h
+  (20 icons, 64x64 RGBA, mips made at upload). hle.c pick_glyphs(): last device used on port 0 (pad or keyboard; no
+  pad = keyboard) -> set; pad family from pad_sdl_style() (SDL_GetGamepadType + SDL_GetGamepadButtonLabel per face
+  button, read when the pad opens). Xbox set keeps A B X Y and shows RB/LB for Black/White. RC_GLYPHS = "" auto,
+  xbox, playstation, nintendo, keyboard, original (launcher Controls page "Button icons").
+- HD pack full-bright characters: the Xbox squad/droid/weapon textures are DXT5 whose alpha is a glow mask (combiner
+  stage 1: r0 = lerp(r0 lit, t1 unlit, t1.a)); the PC pack's images are opaque (alpha 255 / DXT1), so with the pack
+  every commando was drawn unlit and full-bright. hdtex.c now keeps the guest DXT5 alpha (exact mode, guest_alpha) and,
+  when the pack file is opaque (dds_opaque), hdtex_load() returns a DXT5 copy with that alpha scaled to every level
+  (with_alpha; DXT1 3-colour blocks remapped). ~286 textures affected (CloneCommando07/38/40/62, droids, Geonosians,
+  DC-17m arms...). Log: "[hdtex] Xbox alpha mask kept: ...".
+- Same textures: the PC art is ~2x darker than the Xbox art (CloneCommando40 mean 55 vs 112; the PC renderer
+  brightens it). HdTex.gain = Xbox / pack mean brightness (guest level vs the pack level of the same size), used when
+  outside 0.8..1.25 (clamped 0.5..3): with_alpha() scales the colour endpoints. Log shows "brightness xN".
+- README comparisons: RC_SHOTAB=1 + RC_SHOT=600 + RC_SHOTRANGE: frame N with the pack, N+1 without (same moment).
+- The PS2 "double DXT5 alpha" step in create_hd (Project Underground packs) now runs only in picture mode
+  (hdtex_exact()); Delta's PC pack alpha is 0-255 already.

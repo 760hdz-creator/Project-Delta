@@ -39,6 +39,17 @@ typedef struct { uint32_t dwPacketNumber; HostPad Gamepad; } HostState;
 int pad_sdl_init(void);   /* 1: SDL3 gamepads in use (Windows: SDL3.dll next to the exe) */
 uint32_t pad_sdl_get_state(uint32_t port, HostState *s);
 uint32_t pad_sdl_set_state(uint32_t port, uint16_t *vib);   /* left (low frequency), right (high frequency) motor */
+/* face-button style of the pad on a port: PAD_STYLE_*; labels[4] = SDL_GamepadButtonLabel of south, east, west,
+ * north (0 unknown, 1..4 A B X Y, 5..8 cross circle square triangle) */
+enum { PAD_STYLE_XBOX, PAD_STYLE_PS, PAD_STYLE_NINTENDO };
+int pad_sdl_style(uint32_t port, int labels[4]);
+
+/* button icons (hle.c picks, gpu_vulkan.c shows): the game's six icon textures (A B X Y Black White) can show
+ * another controller's buttons. GLY_ORIG = the game's own texture; the others are runtime/src/glyphs.h (tools/glyphs.py).
+ * RC_GLYPHS: "" auto (follows the last used controller or the keyboard), xbox, playstation, nintendo, keyboard, original. */
+enum { GLY_ORIG, GLY_PS_CROSS, GLY_PS_CIRCLE, GLY_PS_SQUARE, GLY_PS_TRIANGLE, GLY_N_A, GLY_N_B, GLY_N_X, GLY_N_Y,
+       GLY_RB, GLY_LB, GLY_R1, GLY_L1, GLY_R, GLY_L, GLY_K_Z, GLY_K_X, GLY_K_C, GLY_K_V, GLY_K_F, GLY_K_G };
+extern volatile uint8_t g_glyph[6];
 
 /* memory */
 void mem_init(void);

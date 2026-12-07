@@ -122,7 +122,7 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Anti-aliasing | FXAA |
 | Texture filtering | Off, 2x to 16x anisotropic |
 | Lighting | Ambient occlusion, specular highlights, bump mapping |
-| Camera | Invert up / down, invert left / right; second controller |
+| Controls | Invert up / down, invert left / right; second controller; button icons |
 
 The same settings are in `settings.ini` in the install folder, and most of them in the in-game pause menu.
 
@@ -135,27 +135,38 @@ the PC release. It isn't included: use your own copy. In the launcher, open **Te
 The import (`tools/texpack.py`) reads the PC texture packages and the Xbox ones from your disc, pairs each texture by
 package and name, and keeps the pack's high-resolution images. In the game, each Xbox texture is swapped for its
 pack version as it loads. About 750 textures are covered: weapons, HUD, characters, Geonosis, Kamino and more.
+Models whose Xbox textures carry a light mask (Delta Squad, droids, Geonosians, the weapons in your hands) keep that
+mask and the Xbox brightness, so they stay lit by the scene instead of glowing.
 
 ### Xbox textures and the HD texture pack
 
-The game's own Xbox textures are on the left and the HD texture pack is on the right. Both sides show the same build,
-level and moment; only the pack is switched on. The yellow boxes mark what changed, and the numbers match the notes
-under each picture.
+The game's own Xbox textures are on the left and the HD texture pack is on the right. Each pair is two frames in a
+row of the same run, the first drawn with the pack and the next without it, so everything else is identical. The
+yellow boxes mark what changed, and the numbers match the notes under each picture.
 
-**Geonosis, first level.** The pack replaces the Geonosis rock and sand: the cliffs get clean sandstone instead of
-the noisy grey-brown Xbox rock, and the ground turns orange sand.
+**Geonosis, first level.** The pack replaces the Geonosis rock and sand: clean sandstone instead of the noisy
+grey-brown Xbox rock, and orange sand on the ground.
 
 ![Geonosis: Xbox textures and HD texture pack](docs/images/cmp_hd_geonosis1.jpg)
 
-**Geonosis canyon.** Same change on the canyon walls, rock spires and ground. The squad moves on its own, so they
-stand in different places on the two sides.
+**Geonosis canyon.** The same change on the canyon walls and the ground.
 
 ![Geonosis canyon: Xbox textures and HD texture pack](docs/images/cmp_hd_canyon.jpg)
 
-**Kashyyyk.** The DC-17m rifle you hold in every level gets the pack's detailed metal, panel lines and wear. The
-walls and doors in this room look the same in both: the pack does not change every texture.
+**Kashyyyk, Scorch and Fixer up close.** The pack repaints Delta Squad's armor and the gunship. The squad is still lit
+by the scene as on the Xbox (see the note above), so the change is in the paint and the wear, not the brightness.
 
-![Kashyyyk: Xbox textures and HD texture pack](docs/images/cmp_hd_rifle.jpg)
+![Kashyyyk: Scorch and Fixer, Xbox textures and HD texture pack](docs/images/cmp_hd_epilogue.jpg)
+
+**Kashyyyk, inside the Wookiee city.** Scorch and Fixer get the pack's armor and backpack. The pack has no
+replacement for these walls, so they stay as they were.
+
+![Kashyyyk corridor: Xbox textures and HD texture pack](docs/images/cmp_hd_corridor.jpg)
+
+**Kashyyyk loading dock.** Sev's red markings and Fixer's backpack change; the Wookiee does not, because the pack has
+no textures for Wookiee characters.
+
+![Kashyyyk loading dock: Xbox textures and HD texture pack](docs/images/cmp_hd_wookiee.jpg)
 
 <div align="center">
 
@@ -165,7 +176,13 @@ walls and doors in this room look the same in both: the pack does not change eve
 
 ## Controls
 
-- **Xbox / XInput controller:** as on the Xbox.
+- **Controllers:** Xbox, PlayStation (DualShock 3/4, DualSense), Nintendo Switch (Pro Controller, Joy-Con pair),
+  Steam Controller / Steam Deck, 8BitDo and most other USB or Bluetooth pads, through SDL3 and the SDL_GameControllerDB
+  list. The Black and White buttons are RB and LB.
+- **Button icons:** the game's button prompts show the buttons of the controller you are using: Xbox, PlayStation
+  (cross, circle, square, triangle, R1, L1) or Nintendo (A, B, X, Y, R, L), or the keys when you play on the keyboard.
+  They switch as soon as you use another controller. The launcher's **Controls** page can lock one set, or keep the
+  original Xbox icons.
 - **Keyboard:** arrows = D-pad, Enter = Start, Backspace = Back, Z X C V = A B X Y, F / G = Black / White,
   Q / E = left / right trigger, WASD = move, IJKL = look.
 - **Esc** or **F1:** the pause menu (fullscreen, frame rate, brightness, camera direction, supersampling,

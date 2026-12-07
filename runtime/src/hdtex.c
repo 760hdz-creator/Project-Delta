@@ -33,6 +33,11 @@
 typedef struct {
     char *path; int w, h, levels, tw, th; uint32_t fourcc; uint8_t thumb[T * T * 3];
     uint64_t tex0, clut; uint32_t bits;
+    /* exact mode: the Xbox texture's alpha (DXT5 level as the game uploads it). The game uses that alpha as a mask
+     * (Delta Squad, droids, weapons: 255 = full-bright glow, 0 = lit); the PC pack's images are opaque, which would
+     * light the whole model full-bright. afix 1: the pack file is opaque, so hdtex_load() gives it this alpha */
+    uint8_t *galpha; int gw, gh, afix;
+    float gain;   /* afix textures: Xbox / pack mean brightness when they differ much (the PC art is often ~2x darker) */
 } HdTex;
 static HdTex *packs;
 static int npacks, cap_packs, state = -1;   /* -1 not started, 0 off, 1 on */
@@ -228,6 +233,137 @@ static void scan_pack(void) {
     scanned = 1;
 }
 static void start_worker(void);
+int hdtex_kind_dxt5 = -1;   /* the caller's texture kind number for DXT5 (gpu_vulkan.c) */
+int hdtex_exact(void) { return index_mode; }
+
+/* ---- the Xbox alpha mask on opaque pack textures (HdTex.galpha) ---- */
+static void alpha_block(const uint8_t *b, uint8_t out[16]) {   /* DXT5 alpha half */
+    int a0 = b[0], a1 = b[1], p[8] = {a0, a1};
+    if (a0 > a1) for (int k = 2; k < 8; k++) p[k] = ((8 - k) * a0 + (k - 1) * a1) / 7;
+    else { for (int k = 2; k < 6; k++) p[k] = ((6 - k) * a0 + (k - 1) * a1) / 5; p[6] = 0; p[7] = 255; }
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; i++) bits |= (uint64_t)b[2 + i] << (8 * i);
+    for (int i = 0; i < 16; i++) out[i] = (uint8_t)p[(bits >> (3 * i)) & 7];
+}
+/* mean brightness (0..255) of DXT blocks (bsz 8 or 16, colour half last) */
+static float dxt_mean(const uint8_t *b, size_t nb, int bsz) {
+    double sum = 0;
+    for (size_t k = 0; k < nb; k++) {
+        uint8_t px[16][3];
+        block_rgb(b + k * bsz, bsz, px);
+        for (int i = 0; i < 16; i++) sum += px[i][0] * 0.299 + px[i][1] * 0.587 + px[i][2] * 0.114;
+    }
+    return nb ? (float)(sum / (nb * 16.0)) : 0;
+}
+static uint16_t scale565(uint16_t c, float g) {
+    int r = (int)((c >> 11) * g + 0.5f), gr = (int)((c >> 5 & 63) * g + 0.5f), bl = (int)((c & 31) * g + 0.5f);
+    return (uint16_t)((r > 31 ? 31 : r) << 11 | (gr > 63 ? 63 : gr) << 5 | (bl > 31 ? 31 : bl));
+}
+static void alpha_encode(const uint8_t a[16], uint8_t *b) {   /* 8-value mode: a0 = max > a1 = min */
+    int mn = 255, mx = 0;
+    for (int i = 0; i < 16; i++) { if (a[i] < mn) mn = a[i]; if (a[i] > mx) mx = a[i]; }
+    memset(b, 0, 8);
+    b[0] = (uint8_t)mx; b[1] = (uint8_t)mn;
+    if (mx == mn) return;   /* every index 0 = a0 */
+    uint64_t bits = 0;
+    for (int i = 0; i < 16; i++) {
+        int t = ((a[i] - mn) * 14 + (mx - mn)) / (2 * (mx - mn));   /* 0 (min) .. 7 (max), rounded */
+        uint64_t code = t == 7 ? 0 : t == 0 ? 1 : (uint64_t)(8 - t);
+        bits |= code << (3 * i);
+    }
+    for (int i = 0; i < 6; i++) b[2 + i] = (uint8_t)(bits >> (8 * i));
+}
+/* is level 0 of this .dds opaque (alpha >= 250 everywhere)? */
+static int dds_opaque(const uint8_t *f, size_t len, int w, int h, uint32_t fourcc) {
+    if (fourcc == 0x31545844u) return 1;   /* DXT1 */
+    size_t nb = (size_t)(w / 4) * (h / 4);
+    if (len < 128 + nb * 16) return 0;
+    for (size_t k = 0; k < nb; k++) {
+        const uint8_t *b = f + 128 + k * 16;
+        if (fourcc == 0x33545844u) {   /* DXT3: 4-bit alpha */
+            for (int i = 0; i < 8; i++) if (b[i] != 0xFF) return 0;
+        } else {
+            uint8_t a[16];
+            alpha_block(b, a);
+            for (int i = 0; i < 16; i++) if (a[i] < 250) return 0;
+        }
+    }
+    return 1;
+}
+/* the guest's DXT5 level 0 (w x h) -> its alpha; NULL when it is opaque anyway */
+static uint8_t *guest_alpha(const uint8_t *raw, size_t n, int w, int h) {
+    size_t nb = (size_t)(w / 4) * (h / 4);
+    if (n < nb * 16) return NULL;
+    uint8_t *a = malloc((size_t)w * h);
+    if (!a) return NULL;
+    size_t low = 0;
+    for (size_t k = 0; k < nb; k++) {
+        uint8_t v[16];
+        alpha_block(raw + k * 16, v);
+        int bx = (int)(k % (size_t)(w / 4)) * 4, by = (int)(k / (size_t)(w / 4)) * 4;
+        for (int i = 0; i < 16; i++) { a[(size_t)(by + i / 4) * w + bx + i % 4] = v[i]; low += v[i] < 250; }
+    }
+    if (low * 200 < (size_t)w * h) { free(a); return NULL; }   /* under 0.5 % not opaque: nothing to keep */
+    return a;
+}
+/* pack file b (opaque) -> DXT5 with the guest alpha, bilinear-scaled to every level; colour blocks kept */
+static uint8_t *with_alpha(const HdTex *t, const uint8_t *b, size_t len, size_t *out_len) {
+    int bsz = t->fourcc == 0x31545844u ? 8 : 16;
+    size_t total = 128;
+    for (int l = 0; l < t->levels; l++) {
+        int lw = t->w >> l, lh = t->h >> l;
+        if (lw < 4 || lh < 4) break;
+        total += (size_t)(lw / 4) * (lh / 4) * 16;
+    }
+    uint8_t *o = malloc(total);
+    if (!o) return NULL;
+    memcpy(o, b, 128);
+    *(uint32_t *)(o + 84) = 0x35545844u;   /* DXT5 */
+    size_t src = 128, dst = 128;
+    for (int l = 0; l < t->levels; l++) {
+        int lw = t->w >> l, lh = t->h >> l;
+        if (lw < 4 || lh < 4) break;
+        int bw = lw / 4, bh = lh / 4;
+        if (src + (size_t)bw * bh * bsz > len) break;
+        for (int by = 0; by < bh; by++)
+            for (int bx = 0; bx < bw; bx++) {
+                const uint8_t *cb = b + src + ((size_t)by * bw + bx) * bsz + (bsz == 16 ? 8 : 0);
+                uint8_t *ob = o + dst + ((size_t)by * bw + bx) * 16, a[16];
+                for (int i = 0; i < 16; i++) {   /* texel centre in guest texels */
+                    float gx = ((bx * 4 + i % 4) + 0.5f) * t->gw / lw - 0.5f, gy = ((by * 4 + i / 4) + 0.5f) * t->gh / lh - 0.5f;
+                    if (gx < 0) gx = 0;
+                    if (gy < 0) gy = 0;
+                    int x0 = (int)gx, y0 = (int)gy, x1 = x0 + 1 < t->gw ? x0 + 1 : x0, y1 = y0 + 1 < t->gh ? y0 + 1 : y0;
+                    if (x0 >= t->gw) x0 = x1 = t->gw - 1;
+                    if (y0 >= t->gh) y0 = y1 = t->gh - 1;
+                    float fx = gx - x0, fy = gy - y0;
+                    const uint8_t *g = t->galpha;
+                    float v = (g[y0 * t->gw + x0] * (1 - fx) + g[y0 * t->gw + x1] * fx) * (1 - fy) +
+                              (g[y1 * t->gw + x0] * (1 - fx) + g[y1 * t->gw + x1] * fx) * fy;
+                    a[i] = (uint8_t)(v + 0.5f);
+                }
+                alpha_encode(a, ob);
+                memcpy(ob + 8, cb, 8);
+                uint16_t c0 = (uint16_t)(ob[8] | ob[9] << 8), c1 = (uint16_t)(ob[10] | ob[11] << 8);
+                if (bsz == 8 && c0 <= c1 && c0 != c1) {   /* DXT1 3-colour block: DXT5 always decodes 4 colours */
+                    uint32_t idx = (uint32_t)(ob[12] | ob[13] << 8 | ob[14] << 16 | (uint32_t)ob[15] << 24), n = 0;
+                    static const uint32_t remap[4] = {1, 0, 2, 0};   /* swapped ends; mid ~ 2/3; black -> darker */
+                    for (int i = 0; i < 16; i++) n |= remap[(idx >> (2 * i)) & 3] << (2 * i);
+                    ob[8] = (uint8_t)c1; ob[9] = (uint8_t)(c1 >> 8); ob[10] = (uint8_t)c0; ob[11] = (uint8_t)(c0 >> 8);
+                    ob[12] = (uint8_t)n; ob[13] = (uint8_t)(n >> 8); ob[14] = (uint8_t)(n >> 16); ob[15] = (uint8_t)(n >> 24);
+                }
+                if (t->gain != 1.0f) {   /* DXT5 colour blocks always decode 4 colours: endpoint order is free */
+                    uint16_t e0 = scale565((uint16_t)(ob[8] | ob[9] << 8), t->gain), e1 = scale565((uint16_t)(ob[10] | ob[11] << 8), t->gain);
+                    ob[8] = (uint8_t)e0; ob[9] = (uint8_t)(e0 >> 8); ob[10] = (uint8_t)e1; ob[11] = (uint8_t)(e1 >> 8);
+                }
+            }
+        src += (size_t)bw * bh * bsz;
+        dst += (size_t)bw * bh * 16;
+    }
+    *out_len = dst;
+    return o;
+}
+
 int hdtex_enabled(void) {
     if (state >= 0) return state;
     const char *e = getenv("RC_HDTEX");
@@ -311,6 +447,11 @@ uint8_t *hdtex_load(int idx, size_t *len) {
     if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
     fclose(f);
     *len = b ? (size_t)n : 0;
+    if (b && packs[idx].afix == 1 && packs[idx].galpha) {   /* worker thread: the Xbox alpha mask */
+        size_t nl;
+        uint8_t *o = with_alpha(&packs[idx], b, *len, &nl);
+        if (o) { free(b); b = o; *len = nl; }
+    }
     return b;
 }
 
@@ -509,9 +650,40 @@ static void *worker(void *unused) {
             if (j->raw && index_mode) {   /* exact mode: the CRC of the bytes, no decode */
                 int p = index_find(j->raw, j->raw_len, j->w, j->h);
                 if (getenv("RC_HDTEXLOG")) LOG("[hdtex] guest %08x %dx%d kind %d len %u\n", crc32_of(j->raw, j->raw_len), j->w, j->h, j->kind, (unsigned)j->raw_len);
-                free(j->raw); j->raw = NULL;
                 static int hits;
                 if (p >= 0 && hits++ < 400) LOG("[hdtex] %dx%d -> %s\n", j->w, j->h, packs[p].path);
+                if (p >= 0 && j->kind == hdtex_kind_dxt5 && packs[p].afix >= 0 && j->w * j->h > packs[p].gw * packs[p].gh) {
+                    uint8_t *ga = guest_alpha(j->raw, j->raw_len, j->w, j->h);
+                    if (ga && !packs[p].afix) {   /* first time: is the pack's image opaque? */
+                        size_t fl = 0;
+                        uint8_t *fb = hdtex_load(p, &fl);
+                        packs[p].afix = fb && dds_opaque(fb, fl, packs[p].w, packs[p].h, packs[p].fourcc) ? 1 : -1;
+                        packs[p].gain = 1.0f;
+                        if (packs[p].afix == 1) {   /* brightness: the pack level of the guest's size (or the last) */
+                            int bsz = packs[p].fourcc == 0x31545844u ? 8 : 16;
+                            size_t off = 128;
+                            int lw = packs[p].w, lh = packs[p].h;
+                            for (int l = 0; l + 1 < packs[p].levels && lw > j->w && lh / 2 >= 4 && lw / 2 >= 4; l++) {
+                                off += (size_t)(lw / 4) * (lh / 4) * bsz;
+                                lw /= 2; lh /= 2;
+                            }
+                            size_t nb = (size_t)(lw / 4) * (lh / 4);
+                            float xm = dxt_mean(j->raw, (size_t)(j->w / 4) * (j->h / 4), 16);
+                            float hm = off + nb * bsz <= fl ? dxt_mean(fb + off, nb, bsz) : 0;
+                            float g = hm > 4 ? xm / hm : 1.0f;
+                            if (g < 0.8f || g > 1.25f) packs[p].gain = g < 0.5f ? 0.5f : g > 3.0f ? 3.0f : g;
+                        }
+                        free(fb);
+                        if (packs[p].afix == 1) {
+                            packs[p].fourcc = 0x35545844u;   /* hdtex_load() now returns DXT5 */
+                            static int nfix;
+                            if (nfix++ < 100) LOG("[hdtex] Xbox alpha mask kept (brightness x%.2f): %s\n", packs[p].gain, packs[p].path);
+                        }
+                    }
+                    if (ga && packs[p].afix == 1) { free(packs[p].galpha); packs[p].galpha = ga; packs[p].gw = j->w; packs[p].gh = j->h; ga = NULL; }
+                    free(ga);
+                }
+                free(j->raw); j->raw = NULL;
                 LOCK();
                 Res *r = res_slot(j->key, 0);
                 if (r) { r->pack = p; r->state = 2; }
