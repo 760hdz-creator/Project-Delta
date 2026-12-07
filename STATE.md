@@ -192,4 +192,11 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Icon (2026-12-07): the user's commando helmet art -> runtime/res/app.ico (7 sizes) + icon.png (1024), runtime/delta.rc.
 - THUG leftovers removed (2026-12-07): menu cheats + draw distance, hle.c level/LOD/stream/avsync hooks. Pause menu
   checked (RC_INPUT ...,40:MENU + RC_MENUSHOT=1). hdtex.c kept (dormant, RC_HDTEX; maybe for the reskin pack).
-- Next: remotes (waiting on user), README, play further into Geo_01a.
+
+## Published (2026-12-07)
+- Remotes: origin https://gitlab.com/octagram-labs-group/Project-Delta (HTTPS: SSH to GitLab failed), forge
+  git@ssh.8gramlabs.com:8gramlabs/Project-Delta.git (made with the forge API token, tea lacks write:organization),
+  github https://github.com/760hdz-creator/Project-Delta. All public. Push main to all three.
+- README (Contents, Legal, official-downloads note; no antivirus note until an .exe ships), docs/images screenshots.
+- 8gramlabs.com card (img/delta.jpg, "In development"), forge .profile row, release-sync REPOS on the VM.
+- Next: play further into Geo_01a; installer/launcher later (then add the antivirus note and release on all three).
