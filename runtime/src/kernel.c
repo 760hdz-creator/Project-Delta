@@ -35,7 +35,14 @@ static void init_data_exports(void) {
     /* XboxHardwareInfo: Flags, GpuRevision, McpRevision, ... */
     data_va[322] = a = karea_alloc(8);
     WR32(a, 0x00000020); WR8(a + 4, 0xA1); WR8(a + 5, 0xB1);
-    data_va[323] = karea_alloc(16);   /* XboxHDKey */
+    data_va[323] = a = karea_alloc(16);   /* XboxHDKey */
+    {   /* Non-roamable save signatures (XAPI 0x18E46) key off XboxHDKey. All zero, XAPI falls back to reading it from
+         * the EEPROM (ExQueryNonVolatileSetting 0xFFFF) into an uninitialized stack buffer: a different key every
+         * run, so every save read back as "damaged". A fixed console key; never change it (saves would break). */
+        static const uint8_t hdkey[16] = {0x44, 0x65, 0x6C, 0x74, 0x61, 0x52, 0x65, 0x63,
+                                          0x6F, 0x6D, 0x70, 0x48, 0x44, 0x4B, 0x65, 0x79};   /* "DeltaRecompHDKey" */
+        memcpy(g_mem + a, hdkey, 16);
+    }
     data_va[325] = karea_alloc(16);   /* XboxSignatureKey */
     data_va[354] = karea_alloc(16 * 16); /* XboxAlternateSignatureKeys */
     data_va[40] = karea_alloc(4);     /* HalDiskCachePartitionCount */
@@ -601,10 +608,21 @@ static void sha1_final(Sha1 *s, uint8_t out[20]) {
     for (int i = 0; i < 20; i++) out[i] = (uint8_t)(s->h[i / 4] >> (24 - 8 * (i % 4)));
 }
 
-K(335, XcSHAInit) { Sha1 s; sha1_init(&s); memcpy(g_mem + ARG(0), &s, sizeof s); return 0; }
+static int siglog(void) { static int on = -1; if (on < 0) on = getenv("RC_SIGLOG") != NULL; return on; }   /* debug */
+static void hexlog(const char *what, uint32_t va, uint32_t n) {
+    char b[200]; int k = 0;
+    for (uint32_t i = 0; i < n && i < 40; i++) k += snprintf(b + k, sizeof b - k, "%02X", RD8(va + i));
+    LOG("[sig] %s %08X+%u: %s\n", what, va, n, b);
+}
+K(335, XcSHAInit) {
+    Sha1 s; sha1_init(&s); memcpy(g_mem + ARG(0), &s, sizeof s);
+    if (siglog()) LOG("[sig] SHAInit %08X (ret %08X)\n", ARG(0), RD32(c->esp));
+    return 0;
+}
 K(336, XcSHAUpdate) {
     Sha1 s;
     memcpy(&s, g_mem + ARG(0), sizeof s);
+    if (siglog()) hexlog("SHAUpdate", ARG(1), ARG(2));
     sha1_update(&s, g_mem + ARG(1), ARG(2));
     memcpy(g_mem + ARG(0), &s, sizeof s);
     return 0;
@@ -613,6 +631,7 @@ K(337, XcSHAFinal) {
     Sha1 s;
     memcpy(&s, g_mem + ARG(0), sizeof s);
     sha1_final(&s, g_mem + ARG(1));
+    if (siglog()) hexlog("SHAFinal", ARG(1), 20);
     return 0;
 }
 K(340, XcHMAC) {
@@ -630,6 +649,12 @@ K(340, XcHMAC) {
     for (int i = 0; i < 64; i++) pad[i] = k[i] ^ 0x5C;
     sha1_init(&s); sha1_update(&s, pad, 64); sha1_update(&s, inner, 20);
     sha1_final(&s, g_mem + ARG(6));
+    if (siglog()) {
+        hexlog("HMAC key", ARG(0), ARG(1));
+        if (ARG(2)) hexlog("HMAC d1", ARG(2), ARG(3));
+        if (ARG(4)) hexlog("HMAC d2", ARG(4), ARG(5));
+        hexlog("HMAC out", ARG(6), 20);
+    }
     return 0;
 }
 K(327, XeLoadSection) { WR32(ARG(0) + 8, RD32(ARG(0) + 8) + 1); return STATUS_SUCCESS; } /* sections preloaded */

@@ -106,4 +106,12 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - RC_MONITOR set = dev run (no focus steal). The Bash/PowerShell tools have no console: set RC_MONITOR=1
   (2nd monitor, DISPLAY2) for every test run, else the window opens on the primary monitor.
 - Missed-target loop: scratchpad missloop.ps1 pattern (run, FATAL unlifted -> build.py lift lifted runtime).
-- Next: type a profile name (keyboard), then the main menu and the first level load.
+- Saves: XAPI non-roamable signatures (0x18E46) key off XboxHDKey; zero made XAPI read the EEPROM into an
+  uninitialized stack buffer (random key per run, every profile "damaged"). kernel.c sets a fixed XboxHDKey
+  ("DeltaRecompHDKey"): never change it. RC_SIGLOG=1 traces XcSHA*/XcHMAC.
+- Profile create (RC_INPUT 30:START,36:A,41:LEFT,44:LEFT,47:A,50:RIGHT,53:RIGHT,56:A, presses 0.6 s; the menus
+  hitch ~430 ms so 0.15 s presses get lost) and load (30:START,36:DOWN,39:A) work: MAIN MENU renders.
+  "Sign in failed" (no network) is expected.
+- New Game earlier reached the Prologue load (PRO.ctm, GEO_*): then "[pb] runaway push buffer" (pusher loops 4M
+  commands; nv2a.c now dumps the last 32 commands) and "per-frame buffers full: draws dropped". Next: that.
+- Profiles in out/hdd_bak/* are broken test leftovers (old random keys); safe to delete later.

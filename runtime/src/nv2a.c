@@ -531,9 +531,18 @@ static void pfifo_kick(uint32_t put) {
     if (pb_log < 0) { const char *e = getenv("RC_PBLOG"); pb_log = e && *e && *e != '0'; }
     put &= 0x03FFFFFC;
     uint32_t get = pb_get;
+    static uint32_t hist[32][2];   /* last commands (address, word): dumped when the pusher runs away (debug) */
     for (int guard = 0; get != put; guard++) {
-        if (guard > 4000000) { LOG("[pb] runaway push buffer at %08X (put %08X)\n", get, put); break; }
+        if (guard > 4000000) {
+            static int dumps;
+            LOG("[pb] runaway push buffer at %08X (put %08X)\n", get, put);
+            for (int i = 0; i < 32 && dumps < 2; i++)
+                LOG("[pb]   %08X: %08X\n", hist[(guard + i) & 31][0], hist[(guard + i) & 31][1]);
+            dumps++;
+            break;
+        }
         uint32_t cmd = RD32(get);
+        hist[guard & 31][0] = get; hist[guard & 31][1] = cmd;
         get += 4;
         if ((cmd & 0xE0000003) == 0x20000000) { get = cmd & 0x03FFFFFC; continue; }     /* old jump */
         if ((cmd & 3) == 1) { get = cmd & 0x03FFFFFC; continue; }                      /* jump */
