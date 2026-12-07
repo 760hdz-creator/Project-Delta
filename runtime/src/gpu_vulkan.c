@@ -1192,10 +1192,9 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
     uint32_t color = (fmtw >> 8) & 0xFF;
     TexFmt f = tex_format(color);
     *rect = 0;
-    if (fmtw & 4) {
+    if (fmtw & 4) {   /* a cube map in a 2D stage: the +X face, which comes first in memory (was: not drawn, white) */
         static int warned;
-        if (!warned++) LOG("[gpu] cube map textures not supported yet (format %08X)\n", fmtw);
-        return 0;
+        if (!warned++) LOG("[gpu] cube map %08X in a 2D stage: face +X\n", fmtw);
     }
     if (f.kind == TF_NONE) {
         static uint32_t warned[8]; static int nw;
