@@ -162,3 +162,14 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Remotes: none yet. Asked the user (PushNotification 2026-12-07) whether to create GitLab + forge (+ GitHub);
   README (with Legal, antivirus note, Contents) gets written when the repo is created.
 - Next: continue through Geo_01a (dismiss hints with A), missed-target loop, unsupported texture formats 0x27/0x28.
+
+## Black characters: cube maps (2026-12-07 ~1:30 PM, in progress)
+- Squad / Kaminoans render as black silhouettes. RC_DBGCOLOR=2 shows their textures load fine. Their draws (e.g.
+  capture #91, 4266 verts, vertex program) use shader program 0x18C21: stages 0/1 2D, stages 2/3 mode 3 = CUBE_MAP
+  (format word bit 2 set). gpu_vulkan.c skips cube stages ("cube map textures not supported yet", white texture,
+  tmode 0), so the combiner lighting (normalization / environment cube) gives black.
+- Plan: cube textures (6 faces, each face = mip chain, swizzled; face size = w*h*bpp aligned per face as xemu
+  pgraph texture layer stride), VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VIEW_TYPE_CUBE, samplerCube bindings for the 4
+  stages (descriptor set layout + nv2a.frag), tmode 5 = cube: sample with texcoord .xyz (s,t,r).
+- Capture tools: RC_CAPTURE=<frame> -> out/capture.log (+ shot_N+1 normal, shot_N+2 draw ids: R = id & 255,
+  G = id >> 8); RC_DBGCOLOR=2 stage-0 texels. Hangar frame ~8700 with the New Game script.
