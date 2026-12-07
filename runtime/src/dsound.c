@@ -117,7 +117,7 @@ typedef struct {
     uint64_t av_frames;          /* RC_AVSYNCLOG: source frames played since av_t0 */
     int av_starves;              /* RC_AVSYNCLOG: underruns since av_t0 (each one delays the rest of the sound) */
 } Stream;
-#define MAX_STREAMS 64
+#define MAX_STREAMS 256
 static Stream g_streams[MAX_STREAMS];
 static int g_nstreams;
 static uint32_t g_stream_vtbl;
@@ -584,6 +584,16 @@ static void streams_poll(X86Context *c) {
     for (int i = 0; i < g_nstreams; i++) if (g_streams[i].guest) stream_complete(c, &g_streams[i]);
 }
 
+static void stream_release(X86Context *c, Stream *s) {
+    stream_flush(c, s);
+    EnterCriticalSection(&g_lock);
+    free(s->fifo);
+    s->fifo = NULL;
+    mem_free(s->guest);
+    s->guest = 0;
+    LeaveCriticalSection(&g_lock);
+}
+
 int dsound_vcall(X86Context *c, uint32_t va) {
     if (va < HSENTINEL_BASE || va >= HSENTINEL_BASE + 4 * STREAM_SLOTS || (va & 3)) return 0;
     int slot = (int)(va - HSENTINEL_BASE) / 4;
@@ -595,12 +605,7 @@ int dsound_vcall(X86Context *c, uint32_t va) {
         ret_std(c, 1, 1);
         return 1;
     case 1: /* ULONG Release(this): pending packets complete as flushed, the slot is reused (one stream per track) */
-        stream_flush(c, s);
-        EnterCriticalSection(&g_lock);
-        free(s->fifo);
-        s->fifo = NULL;
-        s->guest = 0;
-        LeaveCriticalSection(&g_lock);
+        stream_release(c, s);
         ret_std(c, 1, 0);
         return 1;
     case 2: { /* HRESULT GetInfo(this, XMEDIAINFO *): dwFlags, dwInputSize, dwOutputSize, dwMaxLookahead */
@@ -700,6 +705,12 @@ static uint32_t create_stream(uint32_t d) {
     int slot = 0;
     while (slot < g_nstreams && g_streams[slot].guest) slot++;   /* released streams are reused (one per track) */
     if (slot >= MAX_STREAMS) rt_fatal("DSOUND: more than %d live streams", MAX_STREAMS);
+    {   /* live-stream high-water mark (leak check) */
+        static int hw;
+        int live = 1;
+        for (int i = 0; i < g_nstreams; i++) if (g_streams[i].guest) live++;
+        if (live > hw) { hw = live; if (hw > 32) LOG("[dsound] live streams: %d (t=%.0f s)\n", hw, sched_now_100ns() / 1e7); }
+    }
     Stream *s = &g_streams[slot];
     memset(s, 0, sizeof *s);
     s->guest = mem_alloc(0x40, 16);
@@ -776,6 +787,10 @@ int dsound_hle(X86Context *c, uint32_t va) {
         ret_std(c, 1, 1);
         return 1;
     case 0x3273E0: { /* ULONG IDirectSoundBuffer_Release(this): XACT never AddRefs, so this frees */
+        /* XACT releases its streams through this thunk too (C++ Release on any DSOUND object): they leaked, and
+         * the Prologue hit the stream limit after ~4 min */
+        Stream *st = stream_of(ARG(0));
+        if (st) { stream_release(c, st); ret_std(c, 1, 0); return 1; }
         EnterCriticalSection(&g_lock);
         for (int i = 0; i < g_nvoices; i++) {
             Voice *v = &g_voices[i];
