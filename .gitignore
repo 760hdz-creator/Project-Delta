@@ -1,0 +1,10 @@
+*.iso
+/assets/
+/build/
+/out/
+/toolchain/
+/extracted/
+/game
+__pycache__/
+/dist/
+installer/setup.res

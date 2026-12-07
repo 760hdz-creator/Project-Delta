@@ -1,0 +1,5 @@
+# Debug hooks: <va> <name>
+# XGetDevices-style query (type, *insertions, *removals?) and XGetDeviceChanges: log the device-type pointers
+3AC03C XGetDevicesQuery
+3AC07D XGetDeviceChanges
+3CB4D SmallFree

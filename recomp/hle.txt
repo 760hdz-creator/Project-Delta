@@ -1,0 +1,9 @@
+# Guest functions replaced by host implementations: <va> <name>
+# XDK 5849 addresses from tools/oovpa_scan.py.
+
+# XPP (USB input), XDK 5849.
+3AB2C8 XInitDevices
+3ABF12 XInputOpen
+3ABF68 XInputClose
+3ABF74 XInputGetState
+3ABFE7 XInputSetState
