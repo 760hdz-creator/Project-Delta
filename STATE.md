@@ -152,3 +152,13 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Known: one load frame overflows the per-frame rings (draws dropped once; VTX_RING now 256 MB); 300+ DSOUND
   streams created during the level load; unsupported texture formats 0x27/0x28; "NtSetInformationFile class 19".
 - Next: play further (move/shoot via RC_INPUT LUP etc.), check the unsupported formats, stream count.
+
+## Geonosis reached (2026-12-07 ~12:30 PM)
+- NOP software-method operands: D3D's clear values (1D8C / 1D90) also land in PGRAPH 0x401A88 / 0x40186C; op 9
+  writes [NV + 401A88] = 40186C (seen: 0x400094 = 4, 0x400B80 = float), ops 6/7 call 401A88(40186C).
+- DSOUND: ~81 XACT streams live at once in the Prologue (about 1000 releases in 6 min: no leak). MAX_STREAMS 256.
+- Kamino -> gunship briefing ("The Republic's secret weapon...") -> Geo_01a.ctm loads and plays at ~55-60 fps
+  (Bacta dispenser hint screen at ~7 min). Script: the New Game keys above, then LUP / RT / A presses.
+- Remotes: none yet. Asked the user (PushNotification 2026-12-07) whether to create GitLab + forge (+ GitHub);
+  README (with Legal, antivirus note, Contents) gets written when the repo is created.
+- Next: continue through Geo_01a (dismiss hints with A), missed-target loop, unsupported texture formats 0x27/0x28.
