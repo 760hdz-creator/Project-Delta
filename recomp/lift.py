@@ -1372,7 +1372,7 @@ class Emitter:
         elif m == "fsincos":
             e("{ double v = ST(0); ST(0) = sin(v); FPUSH(c, cos(v)); }")
         elif m == "fptan":
-            e("ST(0) = tan(ST(0)); FPUSH(c, 1.0);")
+            e(f"ST(0) = rc_fptan(ST(0), 0x{ins.address:X}u); FPUSH(c, 1.0);")   # runtime: hor+ FOV (main.c)
         elif m == "fpatan":
             e("ST(1) = atan2(ST(1), ST(0)); FPOP(c);")
         elif m == "fyl2x":

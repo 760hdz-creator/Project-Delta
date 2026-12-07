@@ -249,3 +249,15 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   Packages: Xbox 145 (compact export size/offset), 156/157, PC 159 (extra index before the name). 752 textures.
   The pack's Geonosis rock is much more orange than Xbox: the pack's own art (median brightness ratio ~1.0).
 - Not done: TextureDetail=Normal in System.ini (would need more of the 64 MB guest RAM; untested).
+
+## Ultrawide / wide screens (2026-12-07 ~3:30 PM)
+- lift.py: fptan -> rc_fptan(x, va) (main.c). UE2 FPerspectiveMatrix = f_00136CB1: 0x136D46 = X half-angle tan,
+  0x136CC1 = Y. Every scene uses it (world 85/95.6 deg, sky, weapon 84 x=y, shadow projector 5 deg).
+- gpu_vulkan.c present: RC_ASPECT "" = fill: window wider than 16:9 (4:3 if RC_WIDESCREEN=0) -> g_wide_kx (X tan *=,
+  hor+), taller -> g_wide_ky (vert+). 2D vertices (clip w == 1) on the displayed surface's size are pulled back to
+  the game's aspect in nv2a.vert (D.comb[0].w = factor bits); vertices at |x| >= 0.999 stay (full-screen overlays).
+  RC_ASPECT=bars = old letterbox, stretch = stretch. Tested 1720x720, 2048x576 (60 fps), 1152x720, 21:9 menus.
+- Limits: horizontal detail = guest width * RC_SCALE (no separate x scale; raise RC_SCALE on big ultrawides).
+  Full-screen 2D (movies, fades) stretch. 0x11C40D (fov 85 scalar, maybe LOD) untouched.
+- RC_TANLOG=1 logs fptan sites and a run of consecutive calls.
+- User (2026-12-07): do NOT release anything; only push.

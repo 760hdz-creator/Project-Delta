@@ -118,6 +118,31 @@ void x86_cpuid(uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx) {
 uint64_t x86_rdtsc(X86Context *c) { (void)c; return sched_now_100ns() * 733 / 10; /* 733 MHz */ }
 int rc_widescreen(void) { const char *e = getenv("RC_WIDESCREEN"); return !(e && *e == '0'); }
 
+/* Every x87 fptan of the game comes here (recomp/lift.py), with its address. RC_TANLOG=1 logs the sites in use
+ * (to find the camera FOV ones). */
+double rc_fptan(double x, uint32_t va) {
+    static int log = -1;
+    if (log < 0) log = getenv("RC_TANLOG") != NULL;
+    if (log) {
+        static uint32_t sites[64], counts[64];
+        static uint64_t calls;
+        int i;
+        for (i = 0; i < 64 && sites[i] && sites[i] != va; i++) {}
+        if (i < 64) { sites[i] = va; if (counts[i]++ < 3) LOG("[tan] %06X x %.5f (fov %.2f)\n", va, x, x * 360 / 3.14159265358979); }
+        if (calls >= 30000 && calls < 30040) LOG("[tan] call %llu: %06X x %.5f\n", (unsigned long long)calls, va, x);
+        if (++calls % 20000 == 0)
+            for (i = 0; i < 64 && sites[i]; i++) LOG("[tan] %06X: %u calls\n", sites[i], counts[i]);
+    }
+    /* the camera's projection (UE2 FPerspectiveMatrix at 0x136CB1): 0x136D46 = horizontal, 0x136CC1 = vertical half
+     * angle. Wider tangent = wider view on that axis (ultrawide hor+, gpu_vulkan.c g_wide_kx / ky). Every scene goes
+     * through it: the world, the sky, the first-person weapon (84 degrees, x = y) and the shadow projectors (their
+     * texture is rendered and projected with the same matrix, so they stay right). */
+    extern volatile float g_wide_kx, g_wide_ky;
+    if (va == 0x136D46u) return tan(x) * g_wide_kx;
+    if (va == 0x136CC1u) return tan(x) * g_wide_ky;
+    return tan(x);
+}
+
 double x87_load80(uint32_t a) {
     uint64_t mant = RD64(a);
     uint16_t se = RD16(a + 8);

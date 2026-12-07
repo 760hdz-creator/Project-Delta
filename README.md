@@ -112,8 +112,9 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Setting | Options |
 |---|---|
 | Monitor | Any connected monitor |
-| Window size | Auto, 1280x720 to 3840x2160; fullscreen (borderless) uses the monitor's resolution |
-| Aspect ratio, fit | 16:9 or the original 4:3; keep aspect or stretch |
+| Window size | Auto, 1280x720 to 5120x2160, 16:10, 21:9 and 32:9 sizes; fullscreen (borderless) uses the monitor's resolution |
+| Ultrawide and wide screens | Fill the screen (default): 21:9 and 32:9 show more to the sides, 16:10 more above and below; the HUD keeps its shape. Or black bars, or stretch |
+| Aspect ratio | 16:9 or the original 4:3 |
 | Frame rate | 60 fps (the game's own rate, paced to the display) or 30 fps |
 | VSync | On or off |
 | Brightness | 50 to 150 % |

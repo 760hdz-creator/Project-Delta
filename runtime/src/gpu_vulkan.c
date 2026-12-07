@@ -39,6 +39,12 @@ static int has_aniso;
 static int has_bc = 1;   /* textureCompressionBC: most Mali and older Adreno GPUs lack it (RC_NOBC=1 forces the CPU path) */
 static VkSurfaceTransformFlagBitsKHR sc_transform;
 static int g_scale = 2;   /* RC_SCALE=1..8: host render-target scale over the guest resolution */
+/* Ultrawide and other display shapes (RC_ASPECT): "" (default) fills the window. A window wider than the game's
+ * aspect (16:9, or 4:3 with RC_WIDESCREEN=0) widens the game's horizontal field of view by g_wide_kx (main.c
+ * rc_fptan, hor+); a taller one widens the vertical one by g_wide_ky. 2D draws (HUD, text) to the displayed surface
+ * keep the game's aspect (nv2a.vert). RC_ASPECT=bars: the game's aspect with black bars; stretch: stretched. */
+volatile float g_wide_kx = 1.f, g_wide_ky = 1.f;
+static int g_disp_w, g_disp_h;   /* guest size of the last displayed surface: 2D on it is pulled back to the game's aspect */
 
 static HWND g_hwnd;
 static int gpu_ok;
@@ -2256,6 +2262,10 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     for (int s = 0; s < 4; s++) if (KREG(K_TEXMAT_EN + s * 4) & 1) u->mode[2] |= 1u << s;
     uint32_t ctl = KREG(K_COMB_CONTROL);
     u->comb[0][0] = ctl; u->comb[0][1] = KREG(K_COMB_SPECFOG_CW0); u->comb[0][2] = KREG(K_COMB_SPECFOG_CW1); u->comb[0][3] = 0;
+    if ((g_wide_kx != 1.f || g_wide_ky != 1.f) && cur_rt && cur_rt->w == g_disp_w && cur_rt->h == g_disp_h) {
+        float f = g_wide_kx != 1.f ? 1.f / g_wide_kx : -1.f / g_wide_ky;   /* nv2a.vert: > 0 on x, < 0 on y */
+        memcpy(&u->comb[0][3], &f, 4);
+    }
     for (int st = 0; st < 8; st++) {
         u->comb[1 + st][0] = KREG(K_COMB_COLOR_ICW + st * 4); u->comb[1 + st][1] = KREG(K_COMB_COLOR_OCW + st * 4);
         u->comb[1 + st][2] = KREG(K_COMB_ALPHA_ICW + st * 4); u->comb[1 + st][3] = KREG(K_COMB_ALPHA_OCW + st * 4);
@@ -2964,9 +2974,24 @@ static void submit_and_present(Surface *s) {
             barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             /* letterbox the guest surface's aspect into the window; widescreen frames are 16:9 anamorphic (4/3 wider
              * than their pixels); RC_ASPECT=stretch fills the window */
-            static int stretch = -1;
-            if (stretch < 0) { const char *e = getenv("RC_ASPECT"); stretch = e && !strcmp(e, "stretch"); }
+            static int stretch = -1, bars;
+            if (stretch < 0) {
+                const char *e = getenv("RC_ASPECT");
+                stretch = e && !strcmp(e, "stretch");
+                bars = e && !strcmp(e, "bars");
+            }
             float sa = (float)s->w / s->h * (rc_widescreen() ? 4.0f / 3.0f : 1.0f), wa = (float)sc_ext.width / sc_ext.height;
+            {   /* fill the window: the next frames are rendered for its shape (g_wide_kx / ky) */
+                float base = rc_widescreen() ? 16.f / 9.f : 4.f / 3.f, kx = 1.f, ky = 1.f;
+                if (!stretch && !bars && sc_ext.width && sc_ext.height) {
+                    if (wa > base * 1.01f) kx = wa / base > 4.f ? 4.f : wa / base;
+                    else if (wa < base / 1.01f) ky = base / wa > 2.f ? 2.f : base / wa;
+                }
+                if (kx != g_wide_kx || ky != g_wide_ky) LOG("[gpu] display %ux%u: field of view x%.3f horizontal, x%.3f vertical\n", sc_ext.width, sc_ext.height, kx, ky);
+                sa *= g_wide_kx / g_wide_ky;   /* this frame was rendered with the previous factors */
+                g_wide_kx = kx; g_wide_ky = ky;
+                g_disp_w = s->w; g_disp_h = s->h;
+            }
             int dw = (int)sc_ext.width, dh = (int)sc_ext.height;
             if (stretch) {}
             else if (wa > sa) dw = (int)(dh * sa + 0.5f); else dh = (int)(dw / sa + 0.5f);

@@ -289,6 +289,14 @@ void main() {
         else f = D.fogp.x + exp2(-d * d * D.fogp.y * D.fogp.y * 32.0) - 1.5;
         o_fog = clamp(f, 0.0, 1.0);
     }
+    // Ultrawide / tall displays (gpu_vulkan.c wide_fit): the 3D view is widened by the game's own projection (main.c
+    // rc_fptan), so 2D vertices (w == 1: HUD, text, menus) are pulled back to the game's aspect around the centre.
+    // D.comb[0].w = factor bits: > 0 on x, < 0 on y (-factor). Vertices on the screen edge stay (full-screen overlays).
+    if (D.comb[0].w != 0u && pos.w == 1.0) {
+        float f = uintBitsToFloat(D.comb[0].w);
+        if (f > 0.0) { if (abs(pos.x) < 0.999) pos.x *= f; }
+        else if (abs(pos.y) < 0.999) pos.y *= -f;
+    }
     gl_Position = pos;
     // points: D.zr.w = size in host pixels, or for a vertex program the factor on its oPts.x (gpu_vulkan.c); 0 = not points
     // D.pparm set (fixed function, point params on): D.zr.w is the factor on xemu's clamped attenuation, d = eye distance.

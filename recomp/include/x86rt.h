@@ -162,6 +162,7 @@ static inline int64_t FISTT64(double v) {
     return (v >= -9223372036854775808.0 && v < 9223372036854775808.0) ? (int64_t)v : INT64_MIN;
 }
 double x87_load80(uint32_t a);
+double rc_fptan(double x, uint32_t va);   /* fptan; the runtime widens the camera FOV (ultrawide) */
 void x87_store80(uint32_t a, double v);
 
 /* ---- integer helpers ---- */
