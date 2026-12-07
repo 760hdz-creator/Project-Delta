@@ -223,7 +223,7 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - RC_SHOTPREFIX=<prefix> (screenshot path), RC_NULLDUMP=1 (dump esi object at a null call).
 - Main surface is 720x480.
 
-## Sweep result + bump-map fix (2026-12-07 ~11 AM)
+## Sweep result + bump-map fix (2026-12-07 ~10:15 AM)
 - Full sweep (New Game path): all 78 maps OK. DM_Canyon froze once in its load (no frames after the .ctm open), then
   loaded fine on a rerun: intermittent, watch for it.
 - Marbled armor/weapons/world: TF_R6G5B5 and TF_G8B8 come after the DXT kinds in TexFmt, so `kind >= TF_DXT1`
