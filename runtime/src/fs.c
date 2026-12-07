@@ -393,6 +393,8 @@ K(NtSetInformationFile) {
         break;
     case 4: /* FileBasicInformation: ignore timestamps/attributes */
         break;
+    case 19: /* FileAllocationInformation: a preallocation hint (the game sets it while streaming saves/caches) */
+        break;
     default:
         LOG("[fs] NtSetInformationFile class %u not implemented\n", cls);
         return ST_INVALID_PARAM;
