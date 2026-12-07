@@ -532,6 +532,7 @@ uint32_t nv2a_pb_get(void) { return pb_get; }   /* debug (RC_HWWATCH) */
  * TRAPPED_ADDR / TRAPPED_DATA_LOW and the pusher stalls until the driver's ISR re-enables FIFO access (0x400720).
  * XDK 5849 D3D uses it as a software method (ISR 0x3A2CB0 -> 0x3A2F00): op 0xD patches the return jump of a
  * static push buffer (RunPushBuffer). Running through it made the second run of a push buffer loop forever. */
+volatile uint32_t g_crtc_start;   /* PCRTC_START: the scanned-out surface */
 static int pb_trapped;
 static uint32_t pb_put_pending;
 
@@ -668,7 +669,7 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     }
     if (size == 4) WR32(a, v); else if (size == 2) WR16(a, (uint16_t)v); else WR8(a, (uint8_t)v);
     switch ((a - NV_BASE) & ~3u) {
-    case 0x600800: if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
+    case 0x600800: g_crtc_start = v; if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
     case NV_USER_PUT: pfifo_kick(v); break;
     case 0x400720:   /* PGRAPH FIFO access: the ISR re-enables it after a software method; the pusher resumes */
         if ((v & 1) && pb_trapped) {

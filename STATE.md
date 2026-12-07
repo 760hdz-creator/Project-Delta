@@ -129,5 +129,8 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - New Game: RC_INPUT 30:START:0.6,46:DOWN:0.6,49:A:0.6,58:A:0.6,64:A:0.6,70:A:0.6,76:A:0.6,82:A:0.6 loads PRO.ctm;
   the intro cinematic renders (commando silhouettes on gray) and runs 200 s with no fatal.
 - RC_HWWATCH now watches the address and its 0x80000000 / 0xF0000000 mirrors (DR0-2) and logs the pusher GET.
-- Next: check the intro shots against the real game (flat gray look: fog/textures?), play into gameplay, then
-  per-frame draw cost.
+- Flip fix: XDK 5849 Swap leaves no surface in 1D8C (reads 03FFFFxx), so flips showed the last color target (a
+  256x256 shadow map: gray silhouettes). gpu_vulkan.c now records PCRTC_START addresses (nv2a.c g_crtc_start) as
+  front buffers and presents the one drawn last. RC_FLIPLOG=1 logs flips and targets. RC_SHOTOUT=1 saves the
+  window image. The Kamino intro now renders (pod view, Kaminoans, helmet HUD boot-up).
+- Next: play into gameplay (input after the intro), per-frame draw cost, unsupported texture formats 0x27/0x28.

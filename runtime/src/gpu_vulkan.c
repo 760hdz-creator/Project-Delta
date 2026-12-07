@@ -608,6 +608,21 @@ static void surface_size(int *w, int *h) {
     if (*h <= 0 || *h > 4096) *h = 480;
 }
 
+/* Front buffers: the surfaces PCRTC_START has scanned out. XDK 5849 Swap leaves no surface in 1D8C, so a flip
+ * presents the one of them drawn last; the last color target would be a shadow map (Prologue: 256x256). */
+static uint32_t fb_addrs[4];
+static Surface *last_fb;
+static int is_front_buffer(uint32_t a) {
+    for (int i = 0; i < 4; i++) if (fb_addrs[i] && fb_addrs[i] == a) return 1;
+    return 0;
+}
+static void note_front_buffer(void) {
+    extern volatile uint32_t g_crtc_start;
+    uint32_t a = g_crtc_start & 0x03FFFFFF;
+    if (!a || is_front_buffer(a)) return;
+    for (int i = 0; i < 4; i++) if (!fb_addrs[i]) { fb_addrs[i] = a; return; }
+}
+
 /* select the guest's current color/zeta surfaces (does not begin rendering) */
 static int select_targets(void) {
     int w, h;
@@ -616,6 +631,7 @@ static int select_targets(void) {
     cur_rt = get_rt(caddr, w, h);
     if (!cur_rt) return 0;
     cur_rt->last_frame = frame_no;
+    if (is_front_buffer(caddr)) last_fb = cur_rt;
     uint32_t zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
     cur_zs = NULL;
     if (zfmt) {
@@ -2801,7 +2817,7 @@ static void scale_apply(void) {
     memset(rts, 0, sizeof rts);
     memset(zss, 0, sizeof zss);
     n_rts = n_zss = 0;
-    cur_rt = r_rt = fx_rt = last_present = NULL;
+    cur_rt = r_rt = fx_rt = last_present = last_fb = NULL;
     cur_zs = r_zs = fx_zs = NULL;
     LOG("[gpu] render scale %d -> %d\n", g_scale, g_scale_req);
     g_scale = g_scale_req;
@@ -2853,8 +2869,20 @@ static void flip_impl(uint32_t addr) {
     /* XDK 5659 swaps without naming the front buffer (4242 left it in 1D8C): present the surface just rendered */
     /* 1D8C = 0 (movies swap without it) is no surface: the shadow maps render to a dummy color surface at 0, so after any
      * 3D scene that one (black) was shown instead of the movie */
+    note_front_buffer();
     Surface *s = addr ? find_rt(addr) : NULL;
-    if (!s) s = cur_rt;
+    if (!s) s = last_fb ? last_fb : cur_rt;
+    {   /* RC_FLIPLOG=1: what each flip presents (debug) */
+        static int fl = -1;
+        if (fl < 0) fl = getenv("RC_FLIPLOG") != NULL;
+        if (fl && frame_no % 120 == 0) {
+            extern volatile uint32_t g_crtc_start;
+            LOG("[flip] crtc %08X frame %u addr %08X found %d cur_rt %08X %dx%d; targets:", g_crtc_start, frame_no, addr, find_rt(addr) != NULL,
+                cur_rt ? cur_rt->addr : 0, cur_rt ? cur_rt->hw : 0, cur_rt ? cur_rt->hh : 0);
+            for (int i = 0; i < n_rts; i++) LOG(" %08X %dx%d", rts[i].addr, rts[i].hw, rts[i].hh);
+            LOG("\n");
+        }
+    }
     last_present = s;
     {   /* RC_FXAB=1: draws per frame, on (even) against off (odd) */
         static int ab = -1;
