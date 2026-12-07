@@ -207,8 +207,47 @@ static uint32_t pad_mask(void) {
 }
 static int pad_ok(uint32_t h) { return (h & ~3u) == PAD_HANDLE && (pad_mask() >> (h & 3) & 1); }
 
+/* Level skip. UGameEngine::LoadMap (0x124114, thiscall, arg 0 = const FURL&) loads every map. FURL (TCHAR = char,
+ * TArray = {Data, Num & 0x1FFFFFFF}, 8 bytes): +00 Protocol, +08 Host, +10 Port, +14 Map, +1C Options, +24 Portal,
+ * +2C Valid. Every load is logged as "[level] <map>". RC_LEVEL=<map> (GEO_01A, RAS_02B, YYY_05C ...; the files in
+ * LinearMaps) replaces the first map that is not Entry (New Game's PRO); RC_LEVELBOOT=1 replaces Entry itself at
+ * boot instead (no menus, no profile). The game's URL keeps its own strings: the hook passes a copy whose Map points
+ * to a buffer of ours, and LoadMap copies what it keeps. */
+static void url_map(uint32_t url, char *s, int n) {
+    uint32_t p = RD32(url + 0x14), len = RD32(url + 0x18) & 0x1FFFFFFF;
+    int k = 0;
+    for (; p && k < n - 1 && (uint32_t)k < len && RD8(p + k); k++) s[k] = (char)RD8(p + k);
+    s[k] = 0;
+}
+static void load_map_hook(X86Context *c) {
+    uint32_t url = RD32(c->esp + 4);
+    char m[64];
+    url_map(url, m, sizeof m);
+    static int done;
+    const char *lv = getenv("RC_LEVEL");
+    const char *boot = getenv("RC_LEVELBOOT");
+    int is_entry = !_stricmp(m, "Entry") || !_stricmp(m, "Entry.ctm");
+    if (!done && lv && *lv && strlen(lv) < 48 && (boot && *boot == '1' ? is_entry : !is_entry)) {
+        done = 1;
+        static uint32_t copy;
+        if (!copy) copy = mem_alloc(0x80, 16);
+        if (copy) {
+            for (uint32_t i = 0; i < 0x30; i += 4) WR32(copy + i, RD32(url + i));
+            uint32_t buf = copy + 0x30, n = (uint32_t)strlen(lv);
+            for (uint32_t i = 0; i <= n; i++) WR8(buf + i, (uint8_t)lv[i]);
+            WR32(copy + 0x14, buf);
+            WR32(copy + 0x18, n + 1);
+            WR32(c->esp + 4, copy);
+            LOG("[level] %s -> %s (RC_LEVEL)\n", m, lv);
+            return;
+        }
+    }
+    LOG("[level] %s\n", m);
+}
+
 /* recomp/hooks.txt entry hooks (RC_HOOKLOG=1 logs registers and the first stack slots) */
 void x86_hook(X86Context *c, uint32_t va) {
+    if (va == 0x124114) { load_map_hook(c); return; }
     if (va == 0x1168F) {   /* RC fatal-error screen (ends in `jmp $`): arg = message key, "OutOfMemory" or other */
         char s[128] = "";
         uint32_t p = ARG(0);

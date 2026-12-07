@@ -5,3 +5,4 @@
 3CB4D SmallFree
 1168F FatalHalt
 39F135 D3DSetMode
+124114 UGameEngineLoadMap
