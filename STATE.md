@@ -200,3 +200,25 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - README (Contents, Legal, official-downloads note; no antivirus note until an .exe ships), docs/images screenshots.
 - 8gramlabs.com card (img/delta.jpg, "In development"), forge .profile row, release-sync REPOS on the VM.
 - Next: play further into Geo_01a; installer/launcher later (then add the antivirus note and release on all three).
+
+## Level skip, map sweep, visual fixes (2026-12-07 ~7:50 AM)
+- Level skip: hle.c hook on UGameEngine::LoadMap 0x124114 (recomp/hooks.txt; thiscall, arg 0 = const FURL&).
+  FURL here: TCHAR = char, TArray = {Data, Num & 0x1FFFFFFF} (8 bytes): +00 Protocol, +08 Host, +10 Port, +14 Map,
+  +1C Options, +24 Portal, +2C Valid. Every load logs "[level] <map>".
+  RC_LEVEL=<map> replaces the first non-Entry load (New Game's PRO): use with the New Game RC_INPUT script.
+  RC_LEVELBOOT=1 replaces Entry at boot (START at 10 s): fast, but no profile, and Entry-linked classes are missing:
+  GEO_01C / GEO_01Briefing / CTF_* then crash in StaticConstructObject (0x284A6, null UClass+0xE0 ClassConstructor).
+  System.ini LocalMap/Map are ignored on Xbox; "Entry.ctm?MENU=%s" at 0x3DA464 is the return-to-menu URL, not boot.
+- tools/level_sweep.py: every map in game/LinearMaps (78 + Entry), New Game path, stops after 2 screenshots of the
+  loaded map; out/sweep/summary.txt + <map>.jpg/.log.
+- Fixed-function fog: RC uses FOG_GEN_MODE 2 (planar: fog plane 0x9D0 . eye position), LINEAR with the NV2A +1 bias
+  (params 2.049, -1.64e-5 in GEO_01A, color 0x5E778E). nv2a.vert read the vertex fog attribute for every FF draw.
+  Now: gen 0 specular alpha, 1 radial, 2 planar, 3 abs planar, 6 fog coord (DrawUBO.fogpl / fogm).
+- DrawUBO had pparm before tplane while nv2a.vert has tplane first: fixed (C follows the shader). That mismatch put
+  black bars at the top and bottom of the 16:9 frame (gone now: frames fill the window like the Xbox).
+- Display gamma: D3D's vblank ISR (0x3A3286) writes the gamma ramp to the PRMDIO VGA DAC (0x6813C8 index, 0x6813C9
+  RGB data). nv2a.c keeps g_gamma; gamma.frag applies it at present when it is not identity (RC's is identity).
+- Reference: Xbox playthrough frames (YouTube "Rebelscum.com Gaming: Star Wars Republic Commando Playthrough", i.ytimg
+  maxres1-3 thumbnails). RAS interior matches; Geonosis close after the fog fix.
+- RC_SHOTPREFIX=<prefix> (screenshot path), RC_NULLDUMP=1 (dump esi object at a null call).
+- Main surface is 720x480.
