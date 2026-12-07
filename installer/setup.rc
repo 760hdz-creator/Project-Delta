@@ -1,0 +1,8 @@
+#include "resource.h"
+#include <winresrc.h>
+
+IDI_APP          ICON   "../runtime/res/app.ico"
+IDR_SETUP_ICON   RCDATA "../runtime/res/app.ico"
+IDR_PAYLOAD      RCDATA "../dist/payload.zip"
+
+1 24 "setup.manifest"

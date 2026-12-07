@@ -110,7 +110,7 @@ RT_LIBS = ["-lwinmm", "-luser32", "-lgdi32", "-lshlwapi", "-lshell32", "-ladvapi
 
 def build_runtime(jobs, exe=None, defines=(), gui=False):
     """Compile the runtime and link it with LIFTED/*.o. rc_build.py (player build) passes its own exe path,
-    -DUG_VERSION and gui=True (no console window); RT_OBJ/LIFTED are module globals it repoints."""
+    -DRC_VERSION and gui=True (no console window); RT_OBJ/LIFTED are module globals it repoints."""
     os.makedirs(RT_OBJ, exist_ok=True)
     flags = list(defines) + ["-O2", "-g", "-c", "-I" + INC, "-I" + RT_SRC, "-I" + os.path.join(ROOT, "third_party", "vulkan"),
              "-I" + os.path.join(ROOT, "third_party", "vulkan", "include"), "-D_CRT_SECURE_NO_WARNINGS", "-DVK_USE_PLATFORM_WIN32_KHR",
