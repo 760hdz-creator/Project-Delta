@@ -240,6 +240,9 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - installer/: Dear ImGui (D3D11) setup + launcher, Katarn HUD design converted from the HTML mockup. build:
   `python -I installer\build.py [--skip-package] --out <ABSOLUTE path>`. Test shots: RC_LAUNCHER_SHOT/TAB/SIZE/MODAL.
   README shots: deploy tab shows the user's default folder (DefaultDir ignores LOCALAPPDATA) - do not publish it.
+  Labels are plain (user, 2026-12-07): Play / Display & Graphics / Controls / Texture Pack & Mods / Diagnostics &
+  Updates, PLAY and INSTALL buttons, VERIFY GAME FILES, accent colors ORANGE/GREEN/YELLOW/RED. No themed nicknames;
+  the visor wiper and splatter test buttons are gone.
 - New runtime settings: RC_DISPLAY (monitor index), RC_BRIGHTNESS (0.5-1.5, gamma LUT; F1 menu item too).
 - Camera: no longer flipped by default (THUG leftover). RC_INVERTX=1 / RC_INVERTY=1 invert.
 - 60 fps: pacer stands down when FIFO + 59-61 Hz display (g_vsync_paces). Steady 60 in GEO_01A.

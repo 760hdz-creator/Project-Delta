@@ -53,8 +53,8 @@ const ImU32 kGreen = Rgba(34, 197, 94), kAmber = Rgba(245, 158, 11), kRed = Rgba
 const ImU32 kPanel = Rgba(9, 17, 26, 0.86f), kCard = Rgba(13, 25, 38, 0.78f), kCardHover = Rgba(18, 35, 52, 0.92f);
 
 struct Squad { const char *name, *role, *num; int r, g, b; };
-const Squad kSquads[4] = {{"BOSS", "Squad Leader", "RC-1138", 255, 122, 26}, {"FIXER", "Slicer / Tech", "RC-1140", 34, 197, 94},
-                          {"SCORCH", "Demolitions", "RC-1262", 234, 179, 8}, {"SEV", "Recon Sniper", "RC-1207", 239, 68, 68}};
+const Squad kSquads[4] = {{"ORANGE", "Default", "1", 255, 122, 26}, {"GREEN", "", "2", 34, 197, 94},
+                          {"YELLOW", "", "3", 234, 179, 8}, {"RED", "", "4", 239, 68, 68}};
 int g_squad;
 bool g_highContrast;
 ImU32 Accent(float a = 1.0f) { const Squad& s = kSquads[g_squad]; return Rgba(s.r, s.g, s.b, a); }
@@ -191,7 +191,7 @@ void InitSettings()
           {"1024 x 768 (4:3)", "1024x768"}, {"1600 x 1200 (4:3)", "1600x1200"}}},
         {"RC_WIDESCREEN", "Aspect Ratio", "The game's own 16:9 mode (the Xbox widescreen setting), or the original 4:3.",
          {{"16:9 widescreen (default)", ""}, {"4:3 original", "0"}}},
-        {"RC_ASPECT", "Fit", "Fill: ultrawide and 16:10 screens show more of the game; the HUD keeps its shape.",
+        {"RC_ASPECT", "Fit", "Fill: wider and 16:10 screens show more; the HUD keeps its shape.",
          {{"Fill the screen (ultrawide, default)", ""}, {"Game's aspect, black bars", "bars"}, {"Stretch to the window", "stretch"}}},
         {"RC_FPS", "Frame Rate Cap", "The game was made for 60 frames per second; 30 halves the GPU load.",
          {{"60 FPS (default)", ""}, {"30 FPS", "30"}}},
@@ -540,12 +540,12 @@ void StartInstall(bool update)
                if (ok) {
                    g_dir = dir;
                    AddLog(update ? "Update complete." : "Install complete: " + core::Utf8(dir), kGreen);
-                   SetStatus("COMBAT READY", kGreen);
+                   SetStatus("READY", kGreen);
                    Play(g_sConfirm);
                    if (g_playAfter && core::Play(g_dir)) g_quit = true;
                } else {
                    AddLog("Failed: " + core::Utf8(core::g_error), kRed);
-                   SetStatus("ATTENTION REQUIRED", kRed);
+                   SetStatus("ERROR", kRed);
                    Play(g_sError);
                }
            });
@@ -554,9 +554,9 @@ void StartVerify()
 {
     if (!Installed()) return;
     g_tab = TabDiag;
-    AddLog("Integrity scan: " + core::Utf8(g_dir), Cyan());
+    AddLog("Verify game files: " + core::Utf8(g_dir), Cyan());
     RunJob("verify", [] { return core::Verify(g_dir); }, [](bool ok) {
-        AddLog(ok ? "Integrity scan passed." : core::Utf8(core::g_error), ok ? kGreen : kRed);
+        AddLog(ok ? "Game files verified." : core::Utf8(core::g_error), ok ? kGreen : kRed);
         Toast(ok ? "Install verified" : "Install check failed");
         Play(ok ? g_sConfirm : g_sError);
     });
@@ -593,7 +593,7 @@ void StartPackImport()
     SetStatus("IMPORTING TEXTURE PACK", kAmber);
     RunJob("pack", [src] { return core::ImportPack(g_dir, src); }, [](bool ok) {
         AddLog(ok ? "Texture pack ready." : "Texture pack: " + core::Utf8(core::g_error), ok ? kGreen : kRed);
-        SetStatus(ok ? "COMBAT READY" : "ATTENTION REQUIRED", ok ? kGreen : kRed);
+        SetStatus(ok ? "READY" : "ERROR", ok ? kGreen : kRed);
         if (ok) SetIni("RC_HDTEX", core::Utf8(g_dir + L"\\texturepacks\\reskin"));
         Play(ok ? g_sConfirm : g_sError);
     });
@@ -602,7 +602,7 @@ void DoPlay()
 {
     if (!Installed()) { g_tab = TabDeploy; Toast("Install the game first"); return; }
     if (core::Play(g_dir)) {
-        AddLog("Deploying: delta.exe started.", kGreen);
+        AddLog("Game started (delta.exe).", kGreen);
         Play(g_sConfirm);
         if (g_closeAfterPlay) g_quit = true;
     } else {
@@ -809,8 +809,7 @@ void Header(ImVec2 a, ImVec2 b)
         px += w + S(6);
     };
     pill("v" + core::Utf8(core::Version()), Cyan(0.8f));
-    pill(std::string(kSquads[g_squad].num) + " " + kSquads[g_squad].name, Accent());
-    // telemetry chips
+        // telemetry chips
     ImVec2 at = V(px + S(18), midY - S(13));
     const bool inst = Installed();
     Chip(dl, at, "GAME:", inst ? "INSTALLED" : "NOT INSTALLED", inst ? kGreen : kAmber, inst ? kText : kAmber);
@@ -823,18 +822,15 @@ void Header(ImVec2 a, ImVec2 b)
     if (CaptionButton("min", 0, V(bx, midY - S(15)), S(30), S(30))) ShowWindow(g_hwnd, SW_MINIMIZE);
     bx -= S(10) + S(86);
     ImGui::SetCursorScreenPos(V(bx, midY - bh * 0.5f));
-    if (HudButton("sfx", g_sfx ? "SFX: ON" : "SFX: OFF", V(S(86), bh))) g_sfx = !g_sfx;
-    bx -= S(8) + S(130);
-    ImGui::SetCursorScreenPos(V(bx, midY - bh * 0.5f));
-    if (HudButton("wiper", "VISOR WIPER", V(S(130), bh), BtnCyan)) { g_wiperStart = ImGui::GetTime(); Play(g_sWipe); }
+    if (HudButton("sfx", g_sfx ? "SOUND: ON" : "SOUND: OFF", V(S(86), bh))) g_sfx = !g_sfx;
     g_captionBottom = b.y;
 }
 
 void LeftPanel(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    Panel(dl, a, b, "HUD MODULES", "NAV-01");
-    static const char* names[TabCount] = {"Deploy Deck", "Display & Graphics", "Controls", "Texture Pack & Mods", "Diagnostics & Updates"};
+    Panel(dl, a, b, "MENU", "");
+    static const char* names[TabCount] = {"Play", "Display & Graphics", "Controls", "Texture Pack & Mods", "Diagnostics & Updates"};
     float y = a.y + S(50);
     for (int i = 0; i < TabCount; i++) {
         const ImVec2 p = V(a.x + S(10), y), q = V(b.x - S(10), y + S(36));
@@ -856,7 +852,7 @@ void LeftPanel(ImVec2 a, ImVec2 b)
     y += S(8);
     dl->AddLine(V(a.x + S(12), y), V(b.x - S(12), y), Cyan(0.15f));
     y += S(10);
-    Text(dl, g_fMonoSm, V(a.x + S(14), y), kMuted, "QUICK OVERRIDES", S(1.0f));
+    Text(dl, g_fMonoSm, V(a.x + S(14), y), kMuted, "QUICK SETTINGS", S(1.0f));
     ImGui::SetCursorScreenPos(V(a.x + S(8), y + S(20)));
     ImGui::BeginGroup();
     const float w = b.x - a.x - S(16);
@@ -864,9 +860,9 @@ void LeftPanel(ImVec2 a, ImVec2 b)
     IniSwitch("q_vsync", "VSync", "RC_VSYNC", "0", true, w);
     IniSwitch("q_fxaa", "FXAA Anti-Aliasing", "RC_FXAA", "1", false, w);
     bool hc = g_highContrast;
-    if (Switch("q_hc", "High-Contrast Visor", &hc, w)) { g_highContrast = hc; ApplyStyle(); }
+    if (Switch("q_hc", "High-contrast launcher", &hc, w)) { g_highContrast = hc; ApplyStyle(); }
     bool cl = g_closeAfterPlay;
-    if (Switch("q_close", "Close Launcher on Deploy", &cl, w)) g_closeAfterPlay = cl;
+    if (Switch("q_close", "Close launcher on Play", &cl, w)) g_closeAfterPlay = cl;
     ImGui::EndGroup();
 }
 
@@ -890,7 +886,7 @@ void DeployTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool inst = Installed();
-    Panel(dl, a, b, "KATARN-CLASS T-VISOR COMMAND", inst ? "STATUS: COMBAT READY" : "STATUS: AWAITING GAME FILES", inst ? kGreen : kAmber);
+    Panel(dl, a, b, "PLAY", inst ? "STATUS: READY" : "STATUS: NOT INSTALLED", inst ? kGreen : kAmber);
     const float w = b.x - a.x;
     const float footer = inst ? S(118) : S(222);
     const ImVec2 sa = V(a.x + S(14), a.y + S(50)), sb = V(b.x - S(14), b.y - footer - S(6));
@@ -904,7 +900,7 @@ void DeployTab(ImVec2 a, ImVec2 b)
     Text(dl, g_fMonoSm, V(sb.x - S(12) - TextW(g_fMonoSm, row), sa.y + S(10)), kText2, row);
     const float hh = std::max(S(80), sb.y - sa.y - S(64));
     DrawHelmet(dl, V((sa.x + sb.x) * 0.5f, (sa.y + sb.y) * 0.5f), hh, ImGui::GetTime());
-    snprintf(row, sizeof row, "CAMPAIGN: GEONOSIS // RAS PROSECUTOR // KASHYYYK");
+    snprintf(row, sizeof row, "GAME: STAR WARS REPUBLIC COMMANDO (XBOX, USA)");
     Text(dl, g_fMonoSm, V(sa.x + S(12), sb.y - S(22)), kText2, row);
     snprintf(row, sizeof row, "DISPLAY: %s", DisplaySummary().c_str());
     Text(dl, g_fMonoSm, V(sb.x - S(12) - TextW(g_fMonoSm, row), sb.y - S(22)), kText2, row);
@@ -913,7 +909,7 @@ void DeployTab(ImVec2 a, ImVec2 b)
     const float x0 = a.x + S(14), fw = w - S(28);
     if (inst) {
         ImGui::SetCursorScreenPos(V(x0, y));
-        if (HudButton("play", "DEPLOY // PLAY PROJECT DELTA", V(fw - S(190), S(52)), BtnAccent, !g_busy, true)) DoPlay();
+        if (HudButton("play", "PLAY", V(fw - S(190), S(52)), BtnAccent, !g_busy, true)) DoPlay();
         ImGui::SetCursorScreenPos(V(x0 + fw - S(180), y));
         if (HudButton("folder", "OPEN INSTALL FOLDER", V(S(180), S(52)))) OpenPath(g_dir);
         y += S(64);
@@ -940,7 +936,7 @@ void DeployTab(ImVec2 a, ImVec2 b)
         Switch("sc_sm", "Start menu shortcut", &g_startMenu, fw * 0.5f - S(6));
         ImGui::EndGroup();
         ImGui::SetCursorScreenPos(V(x0, y + S(148)));
-        if (HudButton("install", "INSTALL // BUILD FROM YOUR DISC", V(fw, S(52)), BtnAccent, !g_busy, true)) StartInstall(false);
+        if (HudButton("install", "INSTALL", V(fw, S(52)), BtnAccent, !g_busy, true)) StartInstall(false);
     }
 }
 
@@ -956,7 +952,7 @@ void Grid(ImVec2 a, ImVec2 b, const std::vector<ComboDef>& defs, float& y, float
 void DisplayTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    Panel(dl, a, b, "OPTICS & KATARN RENDERER", "DISPLAY / GRAPHICS");
+    Panel(dl, a, b, "DISPLAY & GRAPHICS", "VULKAN");
     ImGui::SetCursorScreenPos(V(a.x + S(2), a.y + S(44)));
     ImGui::BeginChild("disp", V(b.x - a.x - S(4), b.y - a.y - S(48)), 0);
     const float colW = (b.x - a.x - S(28) - S(12)) * 0.5f;
@@ -996,7 +992,7 @@ void DisplayTab(ImVec2 a, ImVec2 b)
 void ControlsTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    Panel(dl, a, b, "ARMORY & SQUAD CONTROLS", "KEYBOARD / GAMEPAD");
+    Panel(dl, a, b, "CONTROLS", "KEYBOARD / GAMEPAD");
     const float colW = (b.x - a.x - S(28) - S(12)) * 0.5f;
     float y = a.y + S(52);
     ImGui::SetCursorScreenPos(V(a.x + S(14), y));
@@ -1053,7 +1049,7 @@ void ModsTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const std::string hd = Ini("RC_HDTEX");
-    Panel(dl, a, b, "8GRAMLABS RECOMP PATCHES & MODS", hd.empty() ? "TEXTURE PACK: OFF" : "TEXTURE PACK: ON", hd.empty() ? kMuted : kGreen);
+    Panel(dl, a, b, "TEXTURE PACK & MODS", hd.empty() ? "TEXTURE PACK: OFF" : "TEXTURE PACK: ON", hd.empty() ? kMuted : kGreen);
     const float x0 = a.x + S(14), fw = b.x - a.x - S(28);
     float y = a.y + S(52);
     // the texture pack card
@@ -1087,7 +1083,7 @@ void ModsTab(ImVec2 a, ImVec2 b)
     ImGui::EndGroup();
     y += ch + S(14);
     // settings.ini preview
-    Text(dl, g_fMonoSm, V(x0, y + S(6)), kMuted, "LIVE SETTINGS.INI", S(1.0f));
+    Text(dl, g_fMonoSm, V(x0, y + S(6)), kMuted, "SETTINGS.INI", S(1.0f));
     ImGui::SetCursorScreenPos(V(x0 + fw - S(282), y));
     if (HudButton("openini", "OPEN SETTINGS.INI", V(S(160), S(26)))) OpenPath(SettingsDir() + L"\\settings.ini");
     ImGui::SetCursorScreenPos(V(x0 + fw - S(114), y));
@@ -1113,7 +1109,7 @@ void ModsTab(ImVec2 a, ImVec2 b)
 void DiagTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    Panel(dl, a, b, "KATARN TELEMETRY & INTEGRITY CONSOLE", "LIVE STREAM");
+    Panel(dl, a, b, "DIAGNOSTICS & UPDATES", "LOG");
     const float x0 = a.x + S(14), fw = b.x - a.x - S(28);
     float y = a.y + S(52);
     const bool inst = Installed();
@@ -1128,15 +1124,14 @@ void DiagTab(ImVec2 a, ImVec2 b)
         x += w + S(8);
         return c;
     };
-    if (btn("scan", "RUN INTEGRITY SCAN", BtnCyan, inst && !g_busy, S(170))) StartVerify();
+    if (btn("scan", "VERIFY GAME FILES", BtnCyan, inst && !g_busy, S(170))) StartVerify();
     if (btn("upd", updLabel.c_str(), upd ? BtnAccent : BtnNormal, !g_busy && g_releaseState != 0 && !core::g_portable, S(190))) {
         if (upd) StartDownloadUpdate();
         else StartReleaseCheck();
     }
     if (btn("rebuild", "REBUILD GAME", BtnNormal, inst && !g_busy, S(130))) StartInstall(true);
     if (btn("logs", "OPEN LOGS", BtnNormal, inst, S(110))) OpenPath(g_dir + L"\\build");
-    if (btn("splat", "TEST VISOR SPLATTER", BtnNormal, true, S(170))) { g_grime = 1; Play(g_sError); }
-    if (btn("clear", "CLEAR CONSOLE", BtnNormal, true, S(130))) g_log.clear();
+    if (btn("clear", "CLEAR LOG", BtnNormal, true, S(130))) g_log.clear();
     if (btn("uninst", "UNINSTALL", BtnDanger, inst && !g_busy, S(120))) {
         if (core::Uninstall(g_dir) == 0) { g_dir.clear(); g_quit = true; }
     }
@@ -1159,7 +1154,7 @@ void DiagTab(ImVec2 a, ImVec2 b)
     // progress
     const float py = b.y - S(10) - barH + S(8);
     char lbl[96];
-    snprintf(lbl, sizeof lbl, "%s: %s", g_busy ? "JOB" : "STATUS", g_busy ? g_status.c_str() : "IDLE");
+    snprintf(lbl, sizeof lbl, "%s: %s", g_busy ? "TASK" : "STATUS", g_busy ? g_status.c_str() : "IDLE");
     Text(dl, g_fMonoSm, V(x0, py), kText2, lbl);
     char pct[8];
     snprintf(pct, sizeof pct, "%d%%", g_busy ? g_progress.load() : 0);
@@ -1173,14 +1168,14 @@ void DiagTab(ImVec2 a, ImVec2 b)
 void RightRail(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    Panel(dl, a, b, "DELTA SQUAD PROFILES", "HUD CALIBRATION");
+    Panel(dl, a, b, "ACCENT COLOR", "THEME");
     float y = a.y + S(50);
     for (int i = 0; i < 4; i++) {
         const Squad& s = kSquads[i];
         const ImVec2 p = V(a.x + S(10), y), q = V(b.x - S(10), y + S(50));
         ImGui::SetCursorScreenPos(p);
         ImGui::PushID(100 + i);
-        if (ImGui::InvisibleButton("##sq", V(q.x - p.x, q.y - p.y))) { g_squad = i; ApplyStyle(); Play(g_sConfirm); AddLog(std::string("HUD calibrated for ") + s.name + ".", Accent()); }
+        if (ImGui::InvisibleButton("##sq", V(q.x - p.x, q.y - p.y))) { g_squad = i; ApplyStyle(); Play(g_sConfirm); AddLog(std::string("Accent color: ") + s.name + ".", Accent()); }
         const bool hov = ImGui::IsItemHovered();
         ImGui::PopID();
         if (hov) g_overInteractive = true;
@@ -1190,7 +1185,7 @@ void RightRail(ImVec2 a, ImVec2 b)
         dl->AddRect(p, q, on ? Rgba(s.r, s.g, s.b, 0.6f) : Cyan(0.16f), S(6));
         dl->AddRectFilled(V(p.x + S(10), p.y + S(12)), V(p.x + S(36), p.y + S(38)), Rgba(s.r, s.g, s.b, 0.2f), S(4));
         dl->AddRect(V(p.x + S(10), p.y + S(12)), V(p.x + S(36), p.y + S(38)), col, S(4));
-        Text(dl, g_fMonoSm, V(p.x + S(14), p.y + S(19)), col, s.num + 5);
+        Text(dl, g_fMonoSm, V(p.x + S(19), p.y + S(19)), col, s.num);
         Text(dl, g_fDisplay, V(p.x + S(46), p.y + S(8)), on ? kText : kText2, s.name, S(1.2f));
         Text(dl, g_fUiSm, V(p.x + S(46), p.y + S(28)), kMuted, s.role);
         if (on) Text(dl, g_fMonoSm, V(q.x - S(52), p.y + S(19)), col, "ACTIVE");
@@ -1199,7 +1194,7 @@ void RightRail(ImVec2 a, ImVec2 b)
     y += S(6);
     dl->AddLine(V(a.x + S(12), y), V(b.x - S(12), y), Cyan(0.15f));
     y += S(10);
-    Text(dl, g_fMonoSm, V(a.x + S(14), y), kMuted, "ACTIVE LOADOUT SUMMARY", S(1.0f));
+    Text(dl, g_fMonoSm, V(a.x + S(14), y), kMuted, "CURRENT SETTINGS", S(1.0f));
     y += S(22);
     auto kv = [&](const char* k, const std::string& v, ImU32 col = kText) {
         Text(dl, g_fUiSm, V(a.x + S(14), y), kText2, k);
@@ -1233,7 +1228,7 @@ void Modal(ImVec2 sz)
     ImDrawList* wl = ImGui::GetWindowDrawList();
     wl->AddRectFilled(V(0, 0), sz, Rgba(1, 4, 8, 0.78f));
     wl->AddRectFilled(a, b, Rgba(6, 13, 21, 0.98f), S(8));
-    Panel(wl, a, b, "PROJECT DELTA // DEPLOYMENT SEQUENCE",
+    Panel(wl, a, b, "PROJECT DELTA // INSTALL",
           g_modalDone ? (g_modalOk ? "COMPLETE" : "FAILED") : g_busyOp == "update" ? "UPDATING" : "INSTALLING",
           g_modalDone ? (g_modalOk ? kGreen : kRed) : kAmber);
     struct Step { const char* name; int from; };
@@ -1259,7 +1254,7 @@ void Modal(ImVec2 sz)
     const float f = (g_modalDone && g_modalOk ? 100 : p) / 100.0f;
     if (f > 0) wl->AddRectFilled(V(a.x + S(18), y), V(a.x + S(18) + (w - S(36)) * f, y + S(8)), g_modalDone && !g_modalOk ? kRed : Accent(), S(4));
     y += S(20);
-    std::string msg = g_modalDone ? (g_modalOk ? "Delta Squad is ready. Press DEPLOY to play." : core::Utf8(core::g_error)) : g_status;
+    std::string msg = g_modalDone ? (g_modalOk ? "Install complete. Press PLAY to start the game." : core::Utf8(core::g_error)) : g_status;
     ImGui::SetCursorScreenPos(V(a.x + S(18), y));
     ImGui::PushTextWrapPos(b.x - S(160));
     ImGui::PushFont(g_fMonoSm);
@@ -1275,7 +1270,7 @@ void Modal(ImVec2 sz)
         ImGui::SetCursorScreenPos(V(b.x - S(290), b.y - S(50)));
         if (HudButton("mclose", "CLOSE", V(S(132), S(34)))) g_modal = false;
         ImGui::SetCursorScreenPos(V(b.x - S(150), b.y - S(50)));
-        if (HudButton("mplay", "DEPLOY", V(S(132), S(34)), BtnAccent, true, true)) { g_modal = false; DoPlay(); }
+        if (HudButton("mplay", "PLAY", V(S(132), S(34)), BtnAccent, true, true)) { g_modal = false; DoPlay(); }
     } else if (HudButton("mclose", "CLOSE", V(S(132), S(34)))) {
         g_modal = false;
     }
@@ -1559,14 +1554,14 @@ int Main(const std::wstring& updateDir, bool updatePlay, const std::wstring& iso
     BuildFonts();
     ApplyStyle();
 
-    AddLog("KATARN-OS shell online. Project Delta v" + core::Utf8(core::Version()) + ".", kGreen);
+    AddLog("Project Delta launcher v" + core::Utf8(core::Version()) + ".", kGreen);
     AddLog("Target: Star Wars: Republic Commando, original Xbox (USA).", kText2);
     if (Installed()) {
         AddLog("Install: " + core::Utf8(g_dir), kText2);
-        SetStatus("COMBAT READY", kGreen);
+        SetStatus("READY", kGreen);
     } else {
-        AddLog("No install found. Pick your disc image on the Deploy Deck.", kAmber);
-        SetStatus("AWAITING GAME FILES", kAmber);
+        AddLog("No install found. Pick your disc image on the Play page.", kAmber);
+        SetStatus("NOT INSTALLED", kAmber);
     }
     if (!updateDir.empty()) {
         g_dir = updateDir;
