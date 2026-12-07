@@ -444,6 +444,10 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
         kinl[kinl_n++] = data;
         break;
     case 0x1D94: gpu_clear(data); break;                                /* CLEAR_SURFACE */
+    /* the clear values also land in PGRAPH registers; XDK 5849 D3D passes software-method operands through them
+     * (NOP trap, ISR 0x3A2F00: op 9 writes [NV + 401A88] = 40186C, ops 6/7 call 401A88(40186C)) */
+    case 0x1D8C: *reg(0x401A88) = data; break;
+    case 0x1D90: *reg(0x40186C) = data; break;
     case 0x17D0: {                                                      /* GET_REPORT (as xemu) */
         /* zpass pixel count report at DMA_REPORT + offset: {u64 timestamp, u32 count, u32 status = 0 (done)}. D3D
          * visibility tests poll the status (GetVisibilityTestResult 0x396F40, -1 = pending): the game spun on it.
