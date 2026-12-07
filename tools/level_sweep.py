@@ -1,9 +1,11 @@
 """Load every map with the level skip (RC_LEVEL + RC_LEVELBOOT) and report what happened.
 
-Usage: python -I tools/level_sweep.py [--secs 75] [--only GEO_01A,RAS_02B] [--from RAS_01A]
+Usage: python -I tools/level_sweep.py [--secs 150] [--boot] [--only GEO_01A,RAS_02B] [--from RAS_01A]
 
-Each map gets its own run of out/delta.exe on the second monitor (RC_MONITOR=1): START at 10 s on the title screen,
-then the map loads instead of the menus. Results go to out/sweep/: <map>.log, <map>.jpg (the last screenshot) and
+Each map gets its own run of out/delta.exe on the second monitor (RC_MONITOR=1). The scripted New Game (profile 1,
+as in STATE.md) loads the map instead of the Prologue (RC_LEVEL). RC_LEVELBOOT=1 (Entry replaced at boot, ~3x
+faster) skips classes Entry links: some maps then crash in StaticConstructObject (null ClassConstructor), so the
+sweep does not use it unless --boot is given. Results go to out/sweep/: <map>.log, <map>.jpg (the last screenshot) and
 summary.txt (one line per map: OK / FATAL / NOLOAD, the last fps line). Unlifted call targets are appended to
 out/missed_targets.txt by the runtime; `python -I tools/build.py lift lifted runtime` picks them up.
 """
@@ -37,17 +39,27 @@ def last_shot(dst):
     return True
 
 
-def run(m, secs):
+NEW_GAME = "10:START:0.6,20:START:0.6,30:DOWN:0.6,33:A:0.6,42:A:0.6,48:A:0.6,54:A:0.6,60:A:0.6,66:A:0.6"
+
+
+def run(m, secs, boot):
     for f in glob.glob(os.path.join(OUT, "shot_*.ppm")):
         os.remove(f)
-    env = dict(os.environ, RC_MONITOR="1", RC_LEVEL=m, RC_LEVELBOOT="1", RC_INPUT="10:START:0.6",
-               RC_SHOT="600", RC_NOUPDATE="1")
+    env = dict(os.environ, RC_MONITOR="1", RC_LEVEL=m, RC_LEVELBOOT="1" if boot else "",
+               RC_INPUT="10:START:0.6" if boot else NEW_GAME, RC_SHOT="1200", RC_NOUPDATE="1")
     log = os.path.join(SWEEP, m + ".log")
     with open(log, "wb") as lf:
         p = subprocess.Popen([os.path.join(OUT, "delta.exe")], cwd=ROOT, env=env, stdout=lf, stderr=lf)
-        try:
-            p.wait(secs)
-        except subprocess.TimeoutExpired:
+        end = time.time() + secs
+        opened = re.compile(r"open \S*LinearMaps\\%s\.ctm" % re.escape(m), re.I)
+        while p.poll() is None and time.time() < end:   # done once a screenshot of the loaded map exists
+            time.sleep(2)
+            t = open(log, encoding="utf-8", errors="replace").read()
+            o = opened.search(t)
+            if "FATAL" in t or (o and t.count("[gpu] screenshot", o.end()) >= 2):
+                time.sleep(1)
+                break
+        if p.poll() is None:
             p.kill()
             p.wait()
     text = open(log, encoding="utf-8", errors="replace").read()
@@ -62,7 +74,8 @@ def run(m, secs):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--secs", type=int, default=75)
+    ap.add_argument("--secs", type=int, default=150)
+    ap.add_argument("--boot", action="store_true")
     ap.add_argument("--only")
     ap.add_argument("--from", dest="start")
     a = ap.parse_args()
@@ -73,7 +86,7 @@ def main():
     with open(os.path.join(SWEEP, "summary.txt"), "a") as s:
         s.write(f"# {time.strftime('%Y-%m-%d %H:%M')} {len(todo)} maps, {a.secs} s each\n")
         for m in todo:
-            line = run(m, a.secs)
+            line = run(m, a.secs, a.boot)
             print(line, flush=True)
             s.write(line + "\n")
             s.flush()

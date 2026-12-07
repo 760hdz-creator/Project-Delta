@@ -39,6 +39,17 @@ void x86_call_indirect(X86Context *c, uint32_t va) {
             LOG("[rt] call 0: eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", c->eax, c->ecx,
                 c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
             for (int i = 0; i < 16; i++) LOG("[rt]   [esp+%02X] %08X\n", i * 4, RD32(c->esp + i * 4));
+            if (getenv("RC_NULLDUMP")) {   /* esi's dwords, and any string one or two pointers away (object, linker) */
+                for (uint32_t i = 0; i < 0x100; i += 4) {
+                    uint32_t v = RD32(c->esi + i), w = v >= 0x10000 && v < 0x20000000u ? RD32(v) : 0;
+                    char s[2][64] = {"", ""};
+                    uint32_t ps[2] = {v, w};
+                    for (int j = 0; j < 2; j++)
+                        if (ps[j] >= 0x10000 && ps[j] < 0x20000000u)
+                            for (int k = 0; k < 63 && RD8(ps[j] + k) >= 0x20 && RD8(ps[j] + k) < 0x7F; k++) s[j][k] = (char)RD8(ps[j] + k);
+                    LOG("[rt]   esi+%02X %08X [%s] -> %08X [%s]\n", i, v, s[0], w, s[1]);
+                }
+            }
             const char *d = getenv("RC_DUMP");   /* RC_DUMP=<hex va>,<hex len>: guest memory at the fatal */
             uint32_t a, n;
             if (d && sscanf(d, "%x,%x", &a, &n) == 2)
