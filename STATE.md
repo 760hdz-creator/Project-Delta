@@ -92,3 +92,18 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   DSOUND API like Underground (dsound.c), mapping every DSOUND entry point called from .text / XACTENG / XMV.
   oovpa hits (XDK 5849): DirectSoundCreate 32A502, DirectSoundDoWork 328C85, CDirectSound_DownloadEffectsImage
   327529, XAudioDownloadEffectsImage 328CAE, IDirectSound_SetI3DL2Listener 32A33C (see out/oovpa_5849.txt).
+
+## Press Start works (2026-12-07 ~2:10 AM)
+- Black-movie regression: the XDK 5849 D3D vblank ISR (0x3A2AC9) reads the video field from I/O port 0x80C0 bit 5
+  into device+0x1DF8 (device = 0x3A7240, static). GetDisplayFieldStatus (0x396FB0) reports it (interlaced: 1DDC &
+  0x200000), and XMV starts a movie only on an even field (0x2D3A33). The port returned 0, so movies started only if
+  the first poll was early enough. main.c x86_in: port 0x80C0 bit 5 = g_vblanks & 1 (nv2a.c counts vblanks).
+- Gamepad: XGetDevices 3AC03C / XGetDeviceChanges 3AC07D read XPP_DEVICE_TYPE {Current, Changed, Previous} at
+  0x3AA9B4 (gamepad type, also XInputOpen's arg). hle.c x86_hook fills it from pad_mask() and flags the change once.
+- RC_INPUT START at 30 s opens the menus (XInterfaceCTMenus.u); profile name keyboard and its warning render.
+- Debug tools added: RC_THREADDUMP=<s> (guest stacks + host backtrace at the last yield), RC_HWWATCH=<va> (DR0 write
+  watch, logs the host RIP; symbolize with llvm-nm out/delta.exe), RC_WAITDUMP=<s>,<min ms>.
+- RC_MONITOR set = dev run (no focus steal). The Bash/PowerShell tools have no console: set RC_MONITOR=1
+  (2nd monitor, DISPLAY2) for every test run, else the window opens on the primary monitor.
+- Missed-target loop: scratchpad missloop.ps1 pattern (run, FATAL unlifted -> build.py lift lifted runtime).
+- Next: type a profile name (keyboard), then the main menu and the first level load.

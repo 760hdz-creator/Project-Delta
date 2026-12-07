@@ -149,7 +149,7 @@ static DWORD WINAPI window_thread(LPVOID ev) {
     wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));   /* delta.rc */
     RegisterClassW(&wc);
     const char *me = getenv("RC_MONITOR");
-    int dev_run = GetConsoleWindow() != NULL;
+    int dev_run = GetConsoleWindow() != NULL || (me && *me);   /* RC_MONITOR set = a test run: no focus steal */
     MonPick mp = {me && *me ? atoi(me) : (dev_run ? -1 : -2), 0, {0}, 0};
     if (mp.want != -2) EnumDisplayMonitors(NULL, NULL, mon_enum, (LPARAM)&mp);
     POINT origin = {0, 0};

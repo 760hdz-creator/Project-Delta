@@ -104,7 +104,10 @@ struct GThread {
     uint32_t exit_status;
     void (*host_fn)(X86Context *c);
     GThread *next;
+    void *bt[12];   /* RC_THREADDUMP: host backtrace at the last yield */
+    int nbt;
 };
+static int threaddump = -1;
 
 static void *main_fiber;
 static GThread *threads, *current;
@@ -211,6 +214,9 @@ void guest_call(X86Context *c, uint32_t va, int nargs, const uint32_t *args) {
 }
 
 void rc_sched_yield(void) {
+#ifdef _WIN32
+    if (threaddump > 0 && current) current->nbt = RtlCaptureStackBackTrace(1, 12, current->bt, NULL);
+#endif
     SwitchToFiber(main_fiber);
 }
 
@@ -285,6 +291,29 @@ void sched_run(void) {
             }
         }
         if (!alive) return;
+        {   /* RC_THREADDUMP=<s>: every s seconds, each guest thread's esp and the guest return addresses on its stack */
+            static int period = -1; static uint64_t next;
+            if (period < 0) { const char *e = getenv("RC_THREADDUMP"); period = e ? atoi(e) : 0; threaddump = period; }
+            uint64_t now = sched_now_100ns();
+            if (period && now >= next) {
+                if (next) for (GThread *t = threads; t; t = t->next) {
+                    if (t->state == T_DONE) continue;
+                    char buf[512];
+                    int k = snprintf(buf, sizeof buf, "[threads] %08X start %05X esp %08X:", t->kthread, t->start, t->ctx.esp);
+                    for (uint32_t a = t->ctx.esp, m = 0; a < t->ctx.esp + 0x800 && m < 14; a += 4) {
+                        uint32_t v = RD32(a);
+                        if (v >= 0x11005 && v < 0x3B3000 && g_mem[v - 5] == 0xE8) { k += snprintf(buf + k, sizeof buf - k, " %X", v); m++; }
+                    }
+                    LOG("%s\n", buf);
+                    k = snprintf(buf, sizeof buf, "[threads]   host:");
+                    for (int i = 0; i < t->nbt && k < 480; i++)
+                        k += snprintf(buf + k, sizeof buf - k, " +%llX",
+                                      (unsigned long long)((uintptr_t)t->bt[i] - (uintptr_t)GetModuleHandleA(NULL)));
+                    LOG("%s\n", buf);
+                }
+                next = now + (uint64_t)period * 10000000ull;
+            }
+        }
 #ifdef __ANDROID__
         extern int menu_is_open(void);
         if (!menu_is_open())

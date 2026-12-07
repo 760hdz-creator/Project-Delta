@@ -81,6 +81,13 @@ uint32_t x86_in(X86Context *c, uint32_t port, int size) {
     static uint32_t logged[16];
     static int nlogged;
     (void)c;
+    if (port == 0x80C0) {
+        /* ACPI GPIO input: bit 5 = the video field the encoder is scanning. The XDK 5849 D3D vblank ISR (0x3A2AC9)
+         * stores it at device+0x1DF8; GetDisplayFieldStatus (0x396FB0) reports it, and XMV starts a movie only on an
+         * even field (0x2D3A33). A constant value left movies black unless the first poll happened to see 0. */
+        extern volatile uint32_t g_vblanks;
+        return (g_vblanks & 1) << 5;
+    }
     for (int i = 0; i < nlogged; i++) if (logged[i] == port) return 0;
     if (nlogged < 16) logged[nlogged++] = port;
     LOG("[rt] in port %X size %d (logged once)\n", port, size);
@@ -150,6 +157,16 @@ static LONG WINAPI crash_report(EXCEPTION_POINTERS *ep) {
  * catches still reaches crash_report through the unhandled filter. */
 static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *r = ep->ExceptionRecord;
+    if (r->ExceptionCode == EXCEPTION_SINGLE_STEP && (ep->ContextRecord->Dr6 & 1)) {   /* RC_HWWATCH hit */
+        static volatile LONG n;
+        if (InterlockedIncrement(&n) <= 40) {
+            uint32_t va = (uint32_t)strtoul(getenv("RC_HWWATCH"), NULL, 16);
+            LOG("[hwwatch] %08X = %08X at +%llX (t=%.2f s)\n", va, RD32(va),
+                (unsigned long long)(ep->ContextRecord->Rip - (uintptr_t)GetModuleHandleA(NULL)), sched_now_100ns() / 1e7);
+        }
+        ep->ContextRecord->Dr6 = 0;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (r->ExceptionCode < 0xC0000000u) return EXCEPTION_CONTINUE_SEARCH;   /* debug prints etc. */
     if (r->ExceptionCode & 0x20000000u) {
         static volatile LONG n;
@@ -168,6 +185,22 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
 }
 
 static HANDLE g_main_thread;
+
+/* RC_HWWATCH=<guest va>: hardware write watchpoint (DR0, 4 bytes) on the main thread; each write logs the host
+ * address of the lifted code that did it (debug: find writers that use computed addresses). */
+static DWORD WINAPI hwwatch_set(void *p) {
+    (void)p;
+    uint32_t va = (uint32_t)strtoul(getenv("RC_HWWATCH"), NULL, 16);
+    SuspendThread(g_main_thread);
+    CONTEXT ctx = {.ContextFlags = CONTEXT_DEBUG_REGISTERS};
+    GetThreadContext(g_main_thread, &ctx);
+    ctx.Dr0 = (DWORD64)(uintptr_t)(g_mem + (va & ~3u));
+    ctx.Dr7 = (ctx.Dr7 & ~0xF0003ull) | 1ull | (1ull << 16) | (3ull << 18);   /* L0, write, 4 bytes */
+    SetThreadContext(g_main_thread, &ctx);
+    ResumeThread(g_main_thread);
+    LOG("[hwwatch] watching %08X\n", va);
+    return 0;
+}
 
 static DWORD WINAPI watchdog(void *p) {
     DWORD secs = (DWORD)(uintptr_t)p;
@@ -356,6 +389,7 @@ int main(int argc, char **argv) {
     if (getenv("RC_WATCHDOG")) CreateThread(NULL, 0, watchdog, (void *)(uintptr_t)atoi(getenv("RC_WATCHDOG")), 0, NULL);
 #endif
     mem_init();
+    if (getenv("RC_HWWATCH")) WaitForSingleObject(CreateThread(NULL, 0, hwwatch_set, NULL, 0, NULL), INFINITE);
     kernel_init();
     uint32_t entry = xbe_load(xbe);
     LOG("[rt] g_mem %p, entry %08X, kernel thunk %08X\n", g_mem, entry, g_kernel_thunk);

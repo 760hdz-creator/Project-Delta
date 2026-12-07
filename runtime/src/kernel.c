@@ -141,21 +141,28 @@ static void obj_consume(uint32_t obj) {
 
 static uint32_t kernel_wait_inner(uint32_t *objects, int count, int wait_any, int64_t timeout, int has_timeout);
 
-/* RC_WAITDUMP=<s>: every s seconds, list guest threads blocked in a kernel wait for more than 2 s (deadlock hunting):
+/* RC_WAITDUMP=<s>[,<min ms>]: every s seconds, list guest threads blocked in a kernel wait for more than min ms
+ * (default 2000; 0 also shows short polling waits) (deadlock hunting):
  * thread, objects (type, signal state), and the guest return addresses on its stack. */
 typedef struct { uint32_t kthread, objs[4], n, esp; uint64_t since; int active; } WaitRec;
 static WaitRec waits[64];
 static void wait_dump(void) {
     static int period = -1;
     static uint64_t next;
-    if (period < 0) { const char *e = getenv("RC_WAITDUMP"); period = e ? atoi(e) : 0; }
+    static uint64_t min_wait = 20000000ull;
+    if (period < 0) {
+        const char *e = getenv("RC_WAITDUMP");
+        period = e ? atoi(e) : 0;
+        const char *m = e ? strchr(e, ',') : NULL;
+        if (m) min_wait = (uint64_t)atoi(m + 1) * 10000ull;
+    }
     if (!period) return;
     uint64_t now = sched_now_100ns();
     if (now < next) return;
     next = now + (uint64_t)period * 10000000ull;
     for (int i = 0; i < 64; i++) {
         WaitRec *w = &waits[i];
-        if (!w->active || now - w->since < 20000000ull) continue;
+        if (!w->active || now - w->since < min_wait) continue;
         char buf[512];
         int k = snprintf(buf, sizeof buf, "[wait] thread %08X %.1f s:", w->kthread, (now - w->since) / 1e7);
         for (uint32_t j = 0; j < w->n && j < 4; j++)
@@ -163,7 +170,7 @@ static void wait_dump(void) {
         k += snprintf(buf + k, sizeof buf - k, " stack");
         for (uint32_t a = w->esp, m = 0; a < w->esp + 0x400 && m < 10; a += 4) {
             uint32_t v = RD32(a);
-            if (v >= 0x11000 && v < 0x205000 && g_mem[v - 5] == 0xE8) { k += snprintf(buf + k, sizeof buf - k, " %X", v); m++; }
+            if (v >= 0x11000 && v < 0x3B3000 && g_mem[v - 5] == 0xE8) { k += snprintf(buf + k, sizeof buf - k, " %X", v); m++; }
         }
         LOG("%s\n", buf);
     }

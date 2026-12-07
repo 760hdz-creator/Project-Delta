@@ -660,7 +660,9 @@ int nv2a_overlay(NvOverlay *o) {
 #define NV_PCRTC_INTR_EN 0x600140u
 #define NV_GPU_IRQ      3
 
+volatile uint32_t g_vblanks;   /* vblank interrupts raised (main.c x86_in port 0x80C0: video field) */
 void nv2a_vblank(void) {
+    g_vblanks++;
     gpu_vblank();
     *reg(NV_PCRTC_INTR) |= 1;
     if (*reg(NV_PCRTC_INTR_EN) & 1) kernel_raise_irq(NV_GPU_IRQ);

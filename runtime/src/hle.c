@@ -311,6 +311,14 @@ void x86_hook(X86Context *c, uint32_t va) {
         LOG("[rc] fatal error screen \"%s\" (ret %08X)\n", s, RD32(c->esp));
         return;
     }
+    if ((va == 0x3AC03C || va == 0x3AC07D) && ARG(0) == 0x3AA9B4) {
+        /* XGetDevices / XGetDeviceChanges(XDEVICE_TYPE_GAMEPAD 0x3AA9B4): XPP_DEVICE_TYPE {CurrentConnected,
+         * ChangeConnected, PreviousConnected}. No USB stack fills it here: mark the emulated pads connected and
+         * flag the change once, so the game sees an insertion and calls XInputOpen. */
+        uint32_t t = ARG(0), m = pad_mask();
+        if (RD32(t) != m) { WR32(t, m); WR32(t + 4, RD32(t + 4) | (m ^ RD32(t + 8))); }
+        return;
+    }
     if (va == 0x4CD00) { lod_hide_hook(c); return; }
     if (va == 0xF1D60) { change_level_hook(c); return; }
     if (va == 0x34F80 && getenv("RC_STREAMLOG")) {   /* PlayStreamById(checksum): table at [29E83C], count [29E840] */
