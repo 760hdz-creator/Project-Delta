@@ -171,6 +171,9 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   (DrawUBO.bump / bumpl, also declared in nv2a.vert's block).
 - Also added: cube maps (shader mode 3, format bit 2): get_cube() (6 faces, 128-byte aligned, own 64-entry cache),
   samplerCube bindings 6..9, tmode 5. The walls' 6-stage lighting uses a 64x64 normalization cube.
+- Bump du/dv are decoded offset-binary (sign bit flipped in texel()) so bilinear filtering stays monotonic; bump_s()
+  maps back linearly. Rect bump sources exist (logged once in the hangar): uv * tsz after the offset (bumpl.w = 1).
+  Cube lookups are hashed once per frame (hashed_frame). Hangar busy time unchanged at ~7 ms.
 - Debug: RC_DBGCOLOR=12 = stripes t1, t2, t3, v0, v1, texcoord-2 direction on draws with 5+ combiner stages.
 - Capture tools: RC_CAPTURE=<frame> -> out/capture.log (+ shot_N+1 normal, shot_N+2 draw ids: R = id & 255,
   G = id >> 8); RC_DBGCOLOR=2 stage-0 texels. Hangar frame ~8700 with the New Game script. The final frame is a

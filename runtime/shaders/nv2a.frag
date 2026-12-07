@@ -20,7 +20,7 @@ layout(std140, set = 0, binding = 0) uniform Draw {
     vec4 sfac[2];          // final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR)
     vec4 fogp;             // fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs
     vec4 bump[4];          // per stage: bump environment matrix m00 m01 m10 m11
-    vec4 bumpl[4];         // per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit)
+    vec4 bumpl[4];         // per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit); rect
     // vertex-stage data follows (see nv2a.vert)
 } D;
 
@@ -104,11 +104,10 @@ vec4 stage_tex(int s, uint m, vec4 tc) {
     return vec4(mix(mix(lit.w, lit.z, fr.x), mix(lit.x, lit.y, fr.x), fr.y));
 }
 
-// signed du/dv stored unsigned (gpu_vulkan.c decodes bump formats as plain color): 1 = 5-bit (L6V5U5), else 8-bit (V8U8)
+// signed du/dv stored offset-binary (gpu_vulkan.c texel(): sign bit flipped, so filtering works): 1 = 5-bit (L6V5U5),
+// else 8-bit (V8U8)
 float bump_s(float x, float enc) {
-    if (enc < 1.5) { float u = floor(floor(x * 255.0 + 0.5) / 8.0); return (u >= 16.0 ? u - 32.0 : u) / 15.0; }
-    float v = floor(x * 255.0 + 0.5);
-    return (v >= 128.0 ? v - 256.0 : v) / 127.0;
+    return enc < 1.5 ? (x * 31.0 - 16.0) / 15.0 : (x * 255.0 - 128.0) / 127.0;
 }
 
 // BUMPENVMAP (6) / BUMPENVMAP_LUMINANCE (7): 2D fetch at texcoord + matrix * (du, dv) of the previous stage's texel
@@ -118,8 +117,9 @@ vec4 bump_tex(int s, uint m, vec4 tc, vec4 prev) {
     vec4 b = D.bump[s], l = D.bumpl[s];
     vec2 d = vec2(bump_s(prev.b, l.z), bump_s(prev.g, l.z));
     vec2 uv = tc.xy / (tc.w != 0.0 ? tc.w : 1.0) + vec2(b.x * d.x + b.z * d.y, b.y * d.x + b.w * d.y);
+    if (l.w > 0.5) uv *= D.tsz[s].xy;   // linear texture: texel coordinates (offset in texels too, as xemu's texScale)
     vec4 t = s == 1 ? texture(tex1, uv) : s == 2 ? texture(tex2, uv) : texture(tex3, uv);
-    if (m == 7u) t.rgb *= prev.r * l.x + l.y;
+    if (m == 7u) t.rgb *= clamp(prev.r * l.x + l.y, 0.0, 1.0);   // D3D saturates the luminance factor
     return t;
 }
 

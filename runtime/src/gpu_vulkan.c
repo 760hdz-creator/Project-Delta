@@ -774,10 +774,11 @@ static uint32_t texel(int kind, const uint8_t *p, const uint32_t *pal) {
     case TF_565:
         v = p[0] | p[1] << 8;
         return c5(v >> 11) | c6((v >> 5) & 63) << 8 | c5(v & 31) << 16 | 0xFF000000u;
-    case TF_R6G5B5:   /* no bump environment mapping: sampled as plain color (as xemu's channel layout) */
+    case TF_R6G5B5:   /* L6V5U5: r = L, g = V, b = U (xemu's channel layout); the signed V and U are stored offset-binary
+                       * (sign bit flipped) so linear filtering stays monotonic; nv2a.frag bump_s() undoes it */
         v = p[0] | p[1] << 8;
-        return c6(v >> 10) | c5((v >> 5) & 31) << 8 | c5(v & 31) << 16 | 0xFF000000u;
-    case TF_G8B8: return (uint32_t)p[1] << 8 | (uint32_t)p[0] << 16 | 0xFF000000u;
+        return c6(v >> 10) | c5(((v >> 5) & 31) ^ 16) << 8 | c5((v & 31) ^ 16) << 16 | 0xFF000000u;
+    case TF_G8B8: return (uint32_t)(p[1] ^ 0x80) << 8 | (uint32_t)(p[0] ^ 0x80) << 16 | 0xFF000000u;   /* V8U8, offset-binary */
     case TF_8888: return p[2] | p[1] << 8 | p[0] << 16 | (uint32_t)p[3] << 24;
     case TF_X888: return p[2] | p[1] << 8 | p[0] << 16 | 0xFF000000u;
     case TF_ABGR: return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
@@ -1095,7 +1096,7 @@ static ZSurface *find_zs(uint32_t addr) {
  * in the register combiners) read black without them. ---- */
 static Img white_cube;
 #define CUBE_CACHE 64
-static struct { Img im; uint32_t addr, fmt, last_frame; uint64_t hash; } cubes[CUBE_CACHE];
+static struct { Img im; uint32_t addr, fmt, last_frame, hashed_frame; uint64_t hash; } cubes[CUBE_CACHE];
 
 static int img_create_cube(Img *im, uint32_t w, uint32_t levels, VkFormat fmt) {
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -1132,11 +1133,14 @@ static VkImageView get_cube(int i) {
     int nlev = 0;   /* levels uploaded: DXT stops below 4x4 */
     for (int l = 0; l < levels && l < 16; l++) { if (dxt && l > 0 && (w >> l) < 4) break; nlev++; }
     uint32_t face = (tex_bytes(f, w, w, levels, 0) + 127) & ~127u;
+    for (int k = 0; k < CUBE_CACHE; k++)   /* already hashed this frame: memory changes are seen next frame */
+        if (cubes[k].im.img && cubes[k].addr == addr && cubes[k].fmt == fmtw && cubes[k].hashed_frame == frame_no)
+            return cubes[k].im.view;
     uint64_t hsh = hash_mem(addr, face * 6, 0xCBF29CE484222325ull);
     int slot = -1, lru = 0;
     for (int k = 0; k < CUBE_CACHE; k++) {
         if (cubes[k].im.img && cubes[k].addr == addr && cubes[k].fmt == fmtw && cubes[k].hash == hsh) {
-            cubes[k].last_frame = frame_no;
+            cubes[k].last_frame = cubes[k].hashed_frame = frame_no;
             return cubes[k].im.view;
         }
         if (!cubes[k].im.img) { if (slot < 0) slot = k; }
@@ -1168,7 +1172,7 @@ static VkImageView get_cube(int i) {
     barrier(fr->up, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     fr->up_used = 1;
     st_newtex++;
-    cubes[slot].addr = addr; cubes[slot].fmt = fmtw; cubes[slot].hash = hsh; cubes[slot].last_frame = frame_no;
+    cubes[slot].addr = addr; cubes[slot].fmt = fmtw; cubes[slot].hash = hsh; cubes[slot].last_frame = cubes[slot].hashed_frame = frame_no;
     {
         static int n;
         if (n++ < 8) LOG("[gpu] cube map %08X fmt %08X %dx%d levels %d\n", addr, fmtw, w, w, nlev);
@@ -1599,7 +1603,8 @@ typedef struct {
     float sfac[2][4];            /* final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR) */
     float fogp[4];               /* fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs */
     float bump[4][4];            /* per stage: bump environment matrix m00 m01 m10 m11 (BUMPENVMAP stages) */
-    float bumpl[4][4];           /* per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit) */
+    float bumpl[4][4];           /* per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit,
+                                  * 2 8-bit); 1 = linear (rect) texture */
     uint32_t vmap[4];            /* per vertex attribute a byte: its place in the vertex, 0xFF = constant */
     float mv[4][4], imv[4][4];   /* fixed function: model-view 0 and its inverse (texgen) */
     uint32_t tgen[4];            /* texgen per stage, 8 bits per s/t/r/q: 0 off, 4 normal map, 5 reflection map */
@@ -2330,6 +2335,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         if (!view) continue;
         ii[t].imageView = view;
         ii[t].sampler = zmax > 0 ? depth_sampler : get_sampler(t, rect);
+        if (bump) u->bumpl[t][3] = rect ? 1.f : 0.f;   /* linear texture: texel coordinates, scaled in nv2a.frag */
         u->tmode[t] = zmax > 0 ? 4 : bump ? mode : rect ? 2 : 1;   /* 6/7: bump (normalized coordinates only) */
         u->tsz[t][0] = 1.0f / tw; u->tsz[t][1] = 1.0f / th;
         if (zmax > 0) {   /* shadow compare: tsz.z = 1/zmax (texcoord z is in Z-buffer units), tsz.w = compare func,
