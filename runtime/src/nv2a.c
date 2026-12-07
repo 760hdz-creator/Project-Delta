@@ -563,6 +563,14 @@ uint32_t mmio_read(uint32_t a, int size) {
     if (a == 0xFE820010u) {
         /* APU: free-running sample counter (48 kHz), polled by DSOUND init */
         v = (uint32_t)(sched_now_100ns() * 48 / 10000) & ~3u;
+    } else if (a == 0xFEC00130u) {
+        /* AC97 GLOB_STA: primary codec ready (bit 8), polled by DSOUND init after the GLOB_CNT reset */
+        v = RD32(a) | 0x100u;
+    } else if ((a & ~0xFFu) == 0xFEC00100u && (a & 0xF) == 0xB) {
+        /* AC97 bus master control (PCM out 0x11B, S/PDIF 0x17B): the register-reset bit (1) self-clears */
+        WR8(a, RD8(a) & ~2u);
+        v = RD32(a & ~3u) >> ((a & 3) * 8);
+        return size == 1 ? (v & 0xFF) : size == 2 ? (v & 0xFFFF) : v;
     } else if (a < NV_BASE || a >= NV_BASE + NV_SIZE) {
         v = RD32(a);
         if (a < 0xFE800000u || a >= 0xFE880000u) LOG("[mmio] R%d %08X (non-NV2A)\n", size * 8, a);

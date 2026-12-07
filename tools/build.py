@@ -16,6 +16,7 @@ CC = os.path.join(BIN, "clang.exe" if os.name == "nt" else "clang")
 INC = os.path.join(ROOT, "recomp", "include")
 OUT = os.path.join(ROOT, "out")
 LIFTED = os.path.join(OUT, "lifted")
+RT_SRC_DIR = os.path.join(ROOT, "runtime", "src")
 
 # Lifted code type-puns guest memory and relies on x86 integer/float semantics:
 #   -fno-strict-aliasing  (clang-cl defaulted to this; the GNU driver does not)
@@ -36,8 +37,13 @@ def newest_input(src):
     with open(src, encoding="latin-1") as f:
         for line in f:
             m = re.match(r'\s*#\s*include\s+"([^"]+)"', line)
-            if m and os.path.exists(os.path.join(d, m.group(1))):
-                t = max(t, os.path.getmtime(os.path.join(d, m.group(1))))
+            if m:
+                for inc in (d, INC):   # local headers, then recomp/include (x86rt.h: X86Context layout)
+                    if os.path.exists(os.path.join(inc, m.group(1))):
+                        t = max(t, os.path.getmtime(os.path.join(inc, m.group(1))))
+                        break
+    if os.path.dirname(src) == RT_SRC_DIR:   # every runtime file includes rt.h -> x86rt.h -> x86simd.h
+        t = max([t] + [os.path.getmtime(os.path.join(INC, h)) for h in ("x86rt.h", "x86simd.h")])
     return t
 
 

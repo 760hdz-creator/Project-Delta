@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <setjmp.h>
 #include "x86simd.h"
 
 typedef struct X86Context {
@@ -19,9 +20,36 @@ typedef struct X86Context {
     uint64_t mm[8];
     X128 xmm[8];
     uint32_t mxcsr;
+    struct X86Landing *landing;   /* innermost active EH landing pad (see below) */
 } X86Context;
 
 typedef void (*GuestFunc)(X86Context *c);
+
+/* EH continuations. A lifted function that owns C++ catch continuations (lift.py eh_scan) runs its body under a
+ * landing pad. The CRT's _JumpToContinuation sets esp/ebp and does `jmp eax` to the continuation; the lifted
+ * `jmp reg` calls x86_jmp_indirect, which finds the pad whose function owns the target and whose frame matches
+ * (ebp == entry esp - 4) and longjmps there; the body is re-entered at the continuation label. */
+typedef struct X86Landing {
+    jmp_buf buf;                  /* X86_SETJMP: plain register restore, no unwinding */
+    struct X86Landing *prev;
+    X86Context *ctx;
+    uint32_t esp0;                /* guest esp at function entry */
+    uint32_t target;              /* continuation to resume at */
+    const uint32_t *conts;        /* this function's continuations */
+    uint32_t nconts;
+} X86Landing;
+void x86_jmp_indirect(X86Context *c, uint32_t va);   /* `jmp reg/mem` outside jump tables */
+#ifdef _WIN32
+#define X86_SETJMP(b) _setjmp((b), NULL)   /* UCRT: a NULL frame makes longjmp skip unwinding */
+#else
+#define X86_SETJMP(b) _setjmp(b)
+#endif
+#define X86_LANDED(c, L, body) do { \
+        (L).prev = (c)->landing; (L).ctx = (c); (L).esp0 = (c)->esp; (c)->landing = &(L); \
+        if (X86_SETJMP((L).buf)) { (L).ctx->landing = &(L); body((L).ctx, (L).target); } \
+        else body((c), 0); \
+        (L).ctx->landing = (L).prev; \
+    } while (0)
 
 extern uint8_t *g_mem; /* host pointer for guest address 0 (4 GB reserved) */
 

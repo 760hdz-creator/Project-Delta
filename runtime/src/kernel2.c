@@ -111,29 +111,112 @@ K(NtWaitForMultipleObjectsEx) {
     return kernel_wait(objs, (int)n, ARG(2) == 1, t, ht);
 }
 
-/* ---- exceptions: not expected during normal play; fail loudly with the caller */
-K(RtlRaiseException) {
-    uint32_t r = ARG(0), code = RD32(r);
+/* ---- exceptions: guest SEH. RtlRaiseException walks the fs:[0] registration chain and calls each handler as the NT
+ * dispatcher does: with its own marker node pushed on top of the chain (handler = EH_MARKER_VA, never called; the
+ * VC7 CRT pops it in _JumpToContinuation and relinks it in _UnwindNestedFrames). A C++ catch never returns here:
+ * the CRT jumps to the continuation (main.c x86_jmp_indirect longjmps to the owner's landing pad). */
+#define EH_MARKER_VA   0x8FFFF010u
+#define EH_CHAIN_END   0xFFFFFFFFu
+static int valid_guest(uint32_t a) { return (a >= 0x10000 && a < RAM_SIZE) || mem_in_vr(a) || (a >= RAM_ALIAS && a < RAM_ALIAS + RAM_SIZE); }
+
+static void eh_describe(uint32_t r, char *out, size_t cap) {
+    uint32_t code = RD32(r);
     if (code == 0xE06D7363u && RD32(r + 16) >= 3) {
         /* MSVC C++ throw: info[1] = object, info[2] = ThrowInfo -> CatchableTypeArray -> [0] -> TypeDescriptor */
-        uint32_t obj = RD32(r + 24), ti = RD32(r + 28), cta = ti ? RD32(ti + 12) : 0, ct = cta ? RD32(cta + 4) : 0;
-        uint32_t td = ct ? RD32(ct + 4) : 0;
-        char type[96] = "?", text[256] = "";
-        if (td) snprintf(type, sizeof type, "%s", (char *)g_mem + td + 8);
-        uint32_t s = obj ? RD32(obj) : 0;   /* a thrown pointer: the object holds it */
-        if (s && s < RAM_SIZE + 0x70000000u) {
-            int wide = strstr(type, "PB_W") || strstr(type, "PA_W") || strstr(type, "PBG") || strstr(type, "PAG");
-            for (int i = 0; i < 255; i++) {
+        uint32_t obj = RD32(r + 24), ti = RD32(r + 28), cta = valid_guest(ti) ? RD32(ti + 12) : 0;
+        uint32_t ct = valid_guest(cta) ? RD32(cta + 4) : 0, td = valid_guest(ct) ? RD32(ct + 4) : 0;
+        char type[96] = "?", text[160] = "";
+        if (valid_guest(td)) snprintf(type, sizeof type, "%s", (char *)g_mem + td + 8);
+        uint32_t s = valid_guest(obj) ? RD32(obj) : 0;   /* a thrown pointer: the object holds it */
+        if (valid_guest(s) && type[0] == '.' && type[1] == 'P') {
+            int wide = strstr(type, "_W") || strstr(type, "PBG") || strstr(type, "PAG");
+            for (int i = 0; i < 159; i++) {
                 uint32_t ch = wide ? RD16(s + 2 * i) : RD8(s + i);
                 if (!ch) break;
-                text[i] = ch < 0x80 ? (char)ch : '?';
+                text[i] = ch >= 0x20 && ch < 0x80 ? (char)ch : '?';
             }
         }
-        rt_fatal("C++ throw %s \"%s\" (obj %08X, ret %08X)", type, text, obj, RD32(c->esp));
+        snprintf(out, cap, "C++ throw %s \"%s\" (obj %08X)", type, text, obj);
+    } else {
+        snprintf(out, cap, "exception %08X at %08X", code, RD32(r + 12));
     }
-    rt_fatal("RtlRaiseException code %08X (ret %08X)", code, RD32(c->esp));
 }
-K(RtlUnwind) { rt_fatal("RtlUnwind (ret %08X)", RD32(c->esp)); }
+
+/* Call a guest handler (cdecl: ExceptionRecord, EstablisherFrame, ContextRecord, DispatcherContext) on the real
+ * context with esp at `sp`; the registers come back as they were. Returns the disposition. */
+static uint32_t eh_call(X86Context *c, uint32_t sp, uint32_t handler, uint32_t rec, uint32_t frame, uint32_t ctx,
+                        uint32_t dc) {
+    uint32_t r[8] = {c->eax, c->ecx, c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi};
+    uint32_t args[4] = {rec, frame, ctx, dc};
+    c->esp = sp;
+    guest_call(c, handler, 4, args);
+    uint32_t disp = c->eax;
+    c->eax = r[0]; c->ecx = r[1]; c->edx = r[2]; c->ebx = r[3]; c->esp = r[4]; c->ebp = r[5]; c->esi = r[6]; c->edi = r[7];
+    return disp;
+}
+
+/* Scratch below the caller's stack for the CONTEXT (zeroed; handlers here do not read it), marker node and
+ * DISPATCHER_CONTEXT. */
+static uint32_t eh_scratch(X86Context *c, uint32_t *ctx, uint32_t *marker, uint32_t *dc) {
+    uint32_t base = (c->esp - 0x400) & ~15u;
+    memset(g_mem + base, 0, 0x400);
+    *ctx = base; *marker = base + 0x300; *dc = base + 0x310;
+    return base - 16;
+}
+
+K(RtlRaiseException) {
+    uint32_t rec = ARG(0), fs0 = c->fs_base, head = RD32(fs0);
+    char what[300];
+    eh_describe(rec, what, sizeof what);
+    int log = getenv("RC_EHLOG") != NULL;
+    if (log) LOG("[eh] raise %s (ret %08X)\n", what, RD32(c->esp));
+    uint32_t ctx, marker, dc, sp = eh_scratch(c, &ctx, &marker, &dc);
+    WR32(ctx + 0xB8 - 0x00, RD32(c->esp));   /* best effort: Eip slot of an x86 CONTEXT */
+    for (uint32_t frame = head, n = 0; frame != EH_CHAIN_END && frame && n < 4096; frame = RD32(frame), n++) {
+        if (!valid_guest(frame)) rt_fatal("%s: bad exception registration %08X", what, frame);
+        uint32_t h = RD32(frame + 4);
+        if (h == EH_MARKER_VA) continue;
+        WR32(marker, RD32(fs0));
+        WR32(marker + 4, EH_MARKER_VA);
+        WR32(fs0, marker);
+        if (log) LOG("[eh]   frame %08X handler %08X\n", frame, h);
+        uint32_t disp = eh_call(c, sp, h, rec, frame, ctx, dc);
+        WR32(fs0, head);
+        if (disp == 0) {   /* ExceptionContinueExecution */
+            if (RD32(rec + 4) & 1) rt_fatal("%s: handler %08X continued a noncontinuable exception", what, h);
+            return 0;
+        }
+        if (disp != 1) rt_fatal("%s: handler %08X returned disposition %u", what, h, disp);
+    }
+    rt_fatal("unhandled %s (ret %08X)", what, RD32(c->esp));
+}
+
+K(RtlUnwind) {
+    /* (TargetFrame, TargetIp, ExceptionRecord, ReturnValue): call each handler above TargetFrame with the
+     * unwinding flags and unlink it; then return (the CRT continues right after its call). */
+    uint32_t target = ARG(0), rec = ARG(2), fs0 = c->fs_base;
+    uint32_t ctx, marker, dc, sp = eh_scratch(c, &ctx, &marker, &dc);
+    (void)marker;
+    if (!rec) {   /* STATUS_UNWIND record of our own */
+        rec = dc + 16;
+        WR32(rec, 0xC0000027u);
+        WR32(rec + 12, RD32(c->esp));
+    }
+    WR32(rec + 4, RD32(rec + 4) | 2 | (target ? 0 : 4));   /* EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND */
+    int log = getenv("RC_EHLOG") != NULL;
+    for (uint32_t frame = RD32(fs0), n = 0; frame != EH_CHAIN_END && frame && frame != target && n < 4096; n++) {
+        if (!valid_guest(frame)) rt_fatal("RtlUnwind: bad exception registration %08X", frame);
+        uint32_t h = RD32(frame + 4), next = RD32(frame);
+        if (h != EH_MARKER_VA) {
+            if (log) LOG("[eh]   unwind frame %08X handler %08X\n", frame, h);
+            eh_call(c, sp, h, rec, frame, ctx, dc);
+        }
+        WR32(fs0, next);
+        frame = next;
+    }
+    c->eax = ARG(3);
+    return ARG(3);
+}
 
 /* ---- HAL */
 K(HalIsResetOrShutdownPending) { return 0; }

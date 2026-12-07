@@ -222,9 +222,59 @@ class Function:
         self.imms = set()
 
 
-def discover(prog, start, starts):
+EH_MAGICS = (0x19930520, 0x19930521, 0x19930522)
+
+
+def eh_scan(prog):
+    """MSVC C++ EH tables. Each function with EH has a handler thunk `mov eax, offset FuncInfo; jmp __CxxFrameHandler`.
+    FuncInfo: magic, maxState, pUnwindMap ({toState, action} x maxState), nTryBlocks, pTryBlockMap
+    ({tryLow, tryHigh, catchHigh, nCatches, pHandlerArray} x n; HandlerType = {adjectives, pType, dispCatchObj,
+    addressOfHandler}). Returns (unwind actions, catch handlers, thunks); all are called (never jumped to)."""
+    actions, catches, thunks = set(), set(), {}   # thunks: va -> its catch handlers
+    u32 = lambda a: struct.unpack("<I", prog.xbe.read(a, 4))[0]
+    for n, va, rs in prog.code:
+        data = prog.xbe.read(va, rs)
+        o = data.find(b"\xB8")
+        while 0 <= o < len(data) - 10:
+            if data[o + 5] == 0xE9:
+                fi = struct.unpack_from("<I", data, o + 1)[0]
+                b = prog.xbe.read(fi, 4)
+                if b and len(b) == 4 and struct.unpack("<I", b)[0] in EH_MAGICS:
+                    hs = thunks.setdefault(va + o, set())
+                    max_state, unwind, ntry, trymap = u32(fi + 4), u32(fi + 8), u32(fi + 12), u32(fi + 16)
+                    for i in range(min(max_state, 4096)):
+                        a = u32(unwind + 8 * i + 4)
+                        if a and prog.is_code(a):
+                            actions.add(a)
+                    for i in range(min(ntry, 4096)):
+                        ncatch, harr = u32(trymap + 20 * i + 12), u32(trymap + 20 * i + 16)
+                        for h in range(min(ncatch, 256)):
+                            a = u32(harr + 16 * h + 12)
+                            if a and prog.is_code(a):
+                                catches.add(a)
+                                hs.add(a)
+            o = data.find(b"\xB8", o + 1)
+    return actions, catches, thunks
+
+
+def catch_continuations(prog, f):
+    """Continuations a catch funclet returns: `mov eax, imm32` right before a `ret`."""
+    out = set()
+    order = sorted(v for v in f.insns if f.insns[v] is not None)
+    for a, b in zip(order, order[1:]):
+        i, j = f.insns[a], f.insns[b]
+        if j.mnemonic == "ret" and a + i.size == b and i.mnemonic == "mov" and i.op_str.startswith("eax,") and \
+                i.operands[1].type == X.X86_OP_IMM:
+            t = i.operands[1].imm & 0xFFFFFFFF
+            if prog.is_code(t):
+                out.add(t)
+    return out
+
+
+def discover(prog, start, starts, roots=()):
     f = Function(start)
-    work = [start]
+    work = [start] + list(roots)
+    f.labels.update(roots)
     block = []
     while work:
         va = work.pop()
@@ -439,13 +489,25 @@ class Emitter:
             # fails loudly instead of running the library on fake objects.
             return (f"/* HLE: {HLE.get(f.start, 'DSOUND internal')} */\n"
                     f"void {name}(X86Context *c) {{ x86_hle(c, 0x{f.start:X}u); }}")
-        self.out.append(f"void {name}(X86Context *c) {{")
+        conts = getattr(self, "conts", [])
+        if conts:
+            # Landing-pad owner: the body can be re-entered at a continuation (x86rt.h X86_LANDED).
+            self.out.append(f"static const uint32_t k_{name}[] = {{{', '.join(f'0x{t:X}u' for t in conts)}}};")
+            self.out.append(f"static void b_{name}(X86Context *c, uint32_t resume);")
+            self.out.append(f"__attribute__((noinline)) void {name}(X86Context *c) {{ X86Landing L; L.conts = k_{name}; L.nconts = {len(conts)}; "
+                            f"X86_LANDED(c, L, b_{name}); }}")
+            self.out.append(f"static void b_{name}(X86Context *c, uint32_t resume) {{")
+        else:
+            self.out.append(f"void {name}(X86Context *c) {{")
         if os.environ.get("RC_LIFT_FNCOUNT") == "1":   # debug lifts only: per-function call counts (runtime rc_fncount)
             self.emit(f"rc_fncount(0x{f.start:X}u);")
         if f.start in HOOKS:
             self.emit(f"x86_hook(c, 0x{f.start:X}u);  /* {HOOKS[f.start]} */")
         self.emit("uint32_t eax=c->eax, ecx=c->ecx, edx=c->edx, ebx=c->ebx, esp=c->esp, ebp=c->ebp, esi=c->esi, edi=c->edi;")
         self.emit("uint8_t cf=0, zf=0, sf=0, of=0, pf=0; (void)pf;")
+        if conts:
+            self.emit("switch (resume) { " + " ".join(f"case 0x{t:X}u: goto L_{t:08X};" for t in conts) +
+                      " default: break; }")
         order = sorted(f.insns)
         if order[0] != f.start:
             self.emit(f"goto L_{f.start:08X};")
@@ -1095,7 +1157,7 @@ class Emitter:
             idx_expr = self.reg_read(ins.reg_name(op.mem.index))
             cases = " ".join(f"case 0x{i:X}u: goto L_{t:08X};" for i, t in targets)
             self.emit(f"switch ({idx_expr}) {{ {cases} default: break; }}")
-        self.emit(f"{{ uint32_t t = {self.read(ins, op, 4)}; {self.sync_out()} x86_call_indirect(c, t); return; }}")
+        self.emit(f"{{ uint32_t t = {self.read(ins, op, 4)}; {self.sync_out()} x86_jmp_indirect(c, t); return; }}")
 
     def i_call(self, ins, ops, nxt):
         op = ops[0]
@@ -1398,6 +1460,10 @@ def main():
             if line:
                 extra.add(int(line, 16))
     strong = {entry} | {s for s in extra if prog.is_code(s)}
+    eh_actions, eh_catches, eh_thunks = eh_scan(prog)
+    eh_funclets = eh_actions | eh_catches | set(eh_thunks)
+    strong |= eh_funclets
+    print(f"eh: {len(eh_thunks)} FuncInfo thunks, {len(eh_actions)} unwind actions, {len(eh_catches)} catch handlers")
     weak = find_seeds(prog) - strong
     starts = strong | weak
     print(f"seeds: {len(strong)} strong, {len(weak)} weak")
@@ -1427,9 +1493,48 @@ def main():
                 work.append((t, False))
     starts -= rejected
     print(f"rejected weak seeds: {len(rejected)}")
+    # EH continuations: flow roots of the function that owns them (the nearest non-funclet start below), never
+    # function starts themselves (x86_jmp_indirect must find them in a landing pad).
+    import bisect
+    cont_set, no_cont, cont_of = set(), [], {}
+    for h in sorted(eh_catches):
+        if h not in funcs:
+            continue
+        cs = catch_continuations(prog, funcs[h])
+        if not cs:
+            no_cont.append(h)
+        cont_of[h] = cs
+        cont_set |= cs
+    clash = cont_set & set(funcs)
+    for t in clash:   # a weak seed landed on a continuation: drop that function
+        if t in strong:
+            raise SystemExit(f"eh: continuation {t:X} is a strong function start")
+        del funcs[t]
+    starts -= cont_set
+    # Owner = the function that installs the EH frame: it references the FuncInfo thunk (push offset thunk /
+    # mov eax, thunk for __EH_prolog). Mid-function starts (tail targets) are not owners.
+    conts = {}   # owner start -> set of continuations
+    owners = sorted(s_ for s_ in funcs if s_ not in eh_funclets)
+    for th, hs in eh_thunks.items():
+        cs = set().union(*(cont_of.get(h, set()) for h in hs)) if hs else set()
+        if not cs:
+            continue
+        refs = [s_ for s_ in owners if th in funcs[s_].imms]
+        if not refs:   # fallback: nearest start below the continuation
+            for t in cs:
+                refs.append(owners[bisect.bisect_right(owners, t) - 1])
+            print(f"eh: thunk {th:X} not referenced; owners by address {[f'{r:X}' for r in refs]}")
+        for r in refs:
+            conts.setdefault(r, set()).update(cs)
+    print(f"eh: {len(cont_set)} continuations in {len(conts)} functions, {len(clash)} dropped starts, "
+          f"{len(no_cont)} catch handlers without `mov eax, imm; ret`: {[f'{h:X}' for h in no_cont[:10]]}")
     # Second pass: jumps to starts discovered later become tail calls.
     for s in list(funcs):
-        funcs[s] = discover(prog, s, starts)
+        funcs[s] = discover(prog, s, starts, sorted(conts.get(s, ())))
+    for o_, cs in conts.items():
+        for t in cs:
+            if t not in funcs[o_].insns:
+                raise SystemExit(f"eh: continuation {t:X} not decoded in owner {o_:X}")
     print(f"functions: {len(funcs)}, instructions: {sum(len(f.insns) for f in funcs.values())}")
 
     os.makedirs(args.out, exist_ok=True)
@@ -1446,6 +1551,7 @@ def main():
                     '#pragma clang diagnostic ignored "-Wunused-variable"\n\n')
             for s in order[i : i + args.per_file]:
                 em = Emitter(prog, funcs[s], starts)
+                em.conts = sorted(conts.get(s, ()))
                 o.write(source_patch(s, em.run()))
                 o.write("\n\n")
                 unimpl.update(em.unimpl)

@@ -51,6 +51,28 @@ void x86_call_indirect(X86Context *c, uint32_t va) {
     f(c);
 }
 
+/* `jmp reg/mem`: an EH continuation (x86rt.h X86Landing) or a tail jump to a function. */
+void x86_jmp_indirect(X86Context *c, uint32_t va) {
+    int owned = 0;
+    for (X86Landing *L = c->landing; L; L = L->prev) {
+        for (uint32_t i = 0; i < L->nconts; i++) {
+            if (L->conts[i] != va) continue;
+            owned = 1;
+            if (c->ebp != L->esp0 - 4) break;
+            if (getenv("RC_EHLOG")) LOG("[eh] continue at %08X (esp %08X ebp %08X)\n", va, c->esp, c->ebp);
+            if (L->ctx != c) {   /* the jump ran on a copied context: hand the registers to the pad's */
+                X86Context *d = L->ctx;
+                d->eax = c->eax; d->ecx = c->ecx; d->edx = c->edx; d->ebx = c->ebx;
+                d->esp = c->esp; d->ebp = c->ebp; d->esi = c->esi; d->edi = c->edi;
+            }
+            L->target = va;
+            longjmp(L->buf, 1);
+        }
+    }
+    if (owned) rt_fatal("EH continuation %08X: no landing pad with ebp %08X", va, c->ebp);
+    x86_call_indirect(c, va);
+}
+
 void x86_int(X86Context *c, uint32_t va, uint32_t vector) {
     if (vector == 3) { LOG("[rt] int3 at %08X ignored\n", va); c->esp += 0; return; }
     rt_fatal("int %u at %08X", vector, va);

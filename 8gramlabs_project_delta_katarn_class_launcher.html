@@ -1,0 +1,2516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>8GRAMLABS // PROJECT DELTA — Katarn-Class Launcher</title>
+  <style>
+    :root {
+      --bg-void: #04080d;
+      --bg-panel: rgba(9, 17, 26, 0.86);
+      --bg-panel-solid: #0a141f;
+      --bg-card: rgba(13, 25, 38, 0.78);
+      --bg-card-hover: rgba(18, 35, 52, 0.92);
+      --visor-cyan: #00e5ff;
+      --visor-cyan-soft: rgba(0, 229, 255, 0.16);
+      --visor-cyan-border: rgba(0, 229, 255, 0.34);
+      --visor-cyan-glow: rgba(0, 229, 255, 0.55);
+      --squad-accent: #ff7a1a;
+      --squad-accent-soft: rgba(255, 122, 26, 0.16);
+      --squad-accent-border: rgba(255, 122, 26, 0.52);
+      --text-primary: #e6f6ff;
+      --text-secondary: #8fb4cc;
+      --text-muted: #58788f;
+      --ok-green: #22c55e;
+      --warn-amber: #f59e0b;
+      --danger-red: #ef4444;
+      --hud-scale: 1;
+      --font-display: "Segoe UI", "Bahnschrift", "DIN Alternate", "Inter", system-ui, -apple-system, sans-serif;
+      --font-mono: "Cascadia Code", "Consolas", "SFMono-Regular", Menlo, Monaco, monospace;
+      --radius-sm: 4px;
+      --radius-md: 8px;
+      --radius-lg: 14px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      min-height: 100%;
+      background-color: var(--bg-void);
+      color: var(--text-primary);
+      font-family: var(--font-display);
+      line-height: 1.45;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background:
+        radial-gradient(ellipse 85% 65% at 50% 42%, rgba(0, 170, 215, 0.13) 0%, rgba(4, 10, 18, 0.94) 68%, #020509 100%),
+        repeating-linear-gradient(0deg, rgba(0, 229, 255, 0.022) 0px, rgba(0, 229, 255, 0.022) 1px, transparent 1px, transparent 3px);
+      position: relative;
+    }
+
+    body.high-contrast {
+      --bg-panel: rgba(4, 10, 16, 0.96);
+      --bg-card: rgba(7, 17, 27, 0.96);
+      --visor-cyan-border: rgba(0, 229, 255, 0.7);
+      --text-secondary: #bde4f9;
+    }
+
+    /* Ambient visor grid & curved vignette */
+    .visor-ambient-grid {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      background-image:
+        linear-gradient(rgba(0, 229, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0, 229, 255, 0.03) 1px, transparent 1px);
+      background-size: 44px 44px;
+      mask-image: radial-gradient(circle at 50% 50%, rgba(0,0,0,0.85) 40%, rgba(0,0,0,0.18) 100%);
+    }
+
+    .helmet-vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 30;
+      box-shadow:
+        inset 0 0 90px rgba(0, 0, 0, 0.85),
+        inset 0 0 24px rgba(0, 229, 255, 0.14);
+    }
+
+    /* Inner helmet armored corner brackets */
+    .helmet-bezel-top,
+    .helmet-bezel-bottom {
+      position: fixed;
+      left: 0;
+      right: 0;
+      pointer-events: none;
+      z-index: 31;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .helmet-bezel-top {
+      top: 0;
+      height: 18px;
+      border-bottom: 1px solid rgba(0, 229, 255, 0.22);
+      background: linear-gradient(180deg, rgba(5, 11, 18, 0.95) 0%, rgba(5, 11, 18, 0.25) 100%);
+    }
+
+    .helmet-bezel-top::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 0;
+      transform: translateX(-50%);
+      width: min(320px, 46vw);
+      height: 18px;
+      background: #071019;
+      clip-path: polygon(0 0, 100% 0, 92% 100%, 8% 100%);
+      border-bottom: 2px solid var(--visor-cyan);
+      box-shadow: 0 2px 14px var(--visor-cyan-glow);
+    }
+
+    .helmet-bezel-bottom {
+      bottom: 0;
+      height: 10px;
+      background: linear-gradient(0deg, rgba(4, 9, 15, 0.96) 0%, transparent 100%);
+    }
+
+    /* Visor wiper laser beam overlay */
+    .wiper-beam {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      left: -14%;
+      width: 10%;
+      pointer-events: none;
+      z-index: 80;
+      background: linear-gradient(90deg, transparent 0%, rgba(0, 229, 255, 0.12) 35%, rgba(0, 229, 255, 0.88) 50%, rgba(255, 255, 255, 0.95) 52%, rgba(0, 229, 255, 0.16) 72%, transparent 100%);
+      filter: drop-shadow(0 0 18px var(--visor-cyan));
+      opacity: 0;
+    }
+
+    .wiper-beam.sweeping {
+      animation: wiperSweep 0.95s cubic-bezier(0.35, 0.05, 0.25, 1) forwards;
+    }
+
+    @keyframes wiperSweep {
+      0% { left: -12%; opacity: 0.95; }
+      85% { opacity: 0.95; }
+      100% { left: 108%; opacity: 0; }
+    }
+
+    /* Simulated visor grime / static layer cleared by wiper */
+    .visor-grime {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 28;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+      background:
+        radial-gradient(circle at 18% 24%, rgba(74, 222, 128, 0.11) 0%, transparent 16%),
+        radial-gradient(circle at 82% 72%, rgba(74, 222, 128, 0.09) 0%, transparent 19%),
+        radial-gradient(circle at 73% 21%, rgba(245, 158, 11, 0.08) 0%, transparent 14%);
+    }
+
+    .visor-grime.active {
+      opacity: 1;
+    }
+
+    /* Main Application Shell */
+    .launcher-shell {
+      position: relative;
+      z-index: 5;
+      max-width: 1420px;
+      margin: 0 auto;
+      padding: 24px 18px 28px;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Top Tactical Telemetry Header */
+    .hud-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: var(--bg-panel);
+      border: 1px solid var(--visor-cyan-border);
+      border-top: 2px solid var(--squad-accent);
+      border-radius: var(--radius-md);
+      backdrop-filter: blur(10px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(0, 229, 255, 0.14);
+    }
+
+    .brand-cluster {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-emblem {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(0, 229, 255, 0.2), rgba(255, 122, 26, 0.16));
+      border: 1px solid var(--visor-cyan-border);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 14px rgba(0, 229, 255, 0.22);
+    }
+
+    .brand-titles {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand-eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.16em;
+      color: var(--squad-accent);
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+
+    .brand-main {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .build-pill {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--visor-cyan-soft);
+      border: 1px solid var(--visor-cyan-border);
+      color: var(--visor-cyan);
+      letter-spacing: 0.08em;
+    }
+
+    .topbar-telemetry {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .telemetry-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(6, 15, 24, 0.82);
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .telemetry-chip strong {
+      color: var(--visor-cyan);
+      font-weight: 700;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok-green);
+      box-shadow: 0 0 8px var(--ok-green);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Tactical Buttons */
+    .btn {
+      appearance: none;
+      border: 1px solid var(--visor-cyan-border);
+      background: rgba(8, 22, 34, 0.85);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+    }
+
+    .btn:hover {
+      background: rgba(0, 229, 255, 0.15);
+      border-color: var(--visor-cyan);
+      box-shadow: 0 0 12px rgba(0, 229, 255, 0.25);
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-accent {
+      background: linear-gradient(135deg, var(--squad-accent), #d95c08);
+      border-color: rgba(255, 255, 255, 0.28);
+      color: #061018;
+      box-shadow: 0 0 18px var(--squad-accent-soft);
+    }
+
+    .btn-accent:hover {
+      filter: brightness(1.08);
+      background: linear-gradient(135deg, var(--squad-accent), #e86b15);
+      border-color: #ffffff;
+      box-shadow: 0 0 24px var(--squad-accent-border);
+    }
+
+    .btn-cyan {
+      background: linear-gradient(135deg, rgba(0, 229, 255, 0.22), rgba(0, 145, 195, 0.25));
+      border-color: var(--visor-cyan);
+      color: var(--visor-cyan);
+    }
+
+    .btn-cyan:hover {
+      background: rgba(0, 229, 255, 0.28);
+      color: #ffffff;
+    }
+
+    .btn-danger {
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fca5a5;
+    }
+
+    .btn-danger:hover {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: var(--danger-red);
+      color: #ffffff;
+    }
+
+    /* Main 3-Column HUD Workspace */
+    .hud-grid {
+      display: grid;
+      grid-template-columns: 230px minmax(0, 1fr) 290px;
+      gap: 14px;
+      flex: 1;
+      align-items: start;
+    }
+
+    .hud-panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--visor-cyan-border);
+      border-radius: var(--radius-md);
+      backdrop-filter: blur(10px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+      overflow: hidden;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      background: linear-gradient(90deg, rgba(0, 229, 255, 0.1), rgba(0, 229, 255, 0.02));
+      border-bottom: 1px solid rgba(0, 229, 255, 0.2);
+    }
+
+    .panel-title {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--visor-cyan);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .panel-title::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      background: var(--squad-accent);
+      box-shadow: 0 0 8px var(--squad-accent);
+      transform: rotate(45deg);
+    }
+
+    .panel-sub {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .panel-body {
+      padding: 14px;
+    }
+
+    /* Left Navigation Rail */
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .nav-btn {
+      width: 100%;
+      text-align: left;
+      padding: 11px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: rgba(10, 21, 32, 0.65);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      transition: all 0.16s ease;
+    }
+
+    .nav-btn:hover {
+      background: rgba(0, 229, 255, 0.09);
+      border-color: rgba(0, 229, 255, 0.25);
+      color: var(--text-primary);
+    }
+
+    .nav-btn.active {
+      background: linear-gradient(90deg, rgba(0, 229, 255, 0.2), rgba(0, 229, 255, 0.04));
+      border-color: var(--visor-cyan);
+      border-left: 3px solid var(--squad-accent);
+      color: #ffffff;
+      box-shadow: inset 0 0 14px rgba(0, 229, 255, 0.12);
+    }
+
+    .nav-code {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .nav-btn.active .nav-code {
+      color: var(--visor-cyan);
+    }
+
+    /* Quick Tactical Toggles in Left Rail */
+    .quick-toggles {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(0, 229, 255, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .quick-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    .switch {
+      position: relative;
+      width: 38px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 32, 48, 0.95);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      border-radius: 999px;
+      transition: 0.18s ease;
+      cursor: pointer;
+    }
+
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      left: 2px;
+      top: 2px;
+      border-radius: 50%;
+      background: var(--text-secondary);
+      transition: 0.18s ease;
+    }
+
+    .switch input:checked + .slider {
+      background: rgba(0, 229, 255, 0.28);
+      border-color: var(--visor-cyan);
+      box-shadow: 0 0 10px rgba(0, 229, 255, 0.35);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(18px);
+      background: var(--visor-cyan);
+    }
+
+    /* Center Viewport Panels */
+    .view-section {
+      display: none;
+    }
+
+    .view-section.active {
+      display: block;
+      animation: fadeSlideIn 0.2s ease;
+    }
+
+    @keyframes fadeSlideIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Katarn Helmet & T-Visor Hero Stage */
+    .helmet-stage {
+      position: relative;
+      padding: 18px 18px 20px;
+      background:
+        radial-gradient(circle at 50% 44%, rgba(0, 229, 255, 0.14) 0%, rgba(5, 13, 22, 0.9) 64%),
+        linear-gradient(180deg, rgba(8, 19, 30, 0.92), rgba(4, 10, 17, 0.96));
+      border-bottom: 1px solid rgba(0, 229, 255, 0.2);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      overflow: hidden;
+    }
+
+    .stage-hud-row {
+      width: 100%;
+    }
+
+    .stage-hud-row {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      letter-spacing: 0.12em;
+    }
+
+    .stage-hud-row span strong {
+      color: var(--visor-cyan);
+    }
+
+    .helmet-svg-wrap {
+      position: relative;
+      width: min(360px, 100%);
+      aspect-ratio: 1 / 0.92;
+      display: grid;
+      place-items: center;
+      user-select: none;
+    }
+
+    .helmet-svg {
+      width: 100%;
+      height: 100%;
+      filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.72));
+    }
+
+    .tvisor-glow-pulse {
+      animation: visorBreath 3.4s ease-in-out infinite;
+    }
+
+    @keyframes visorBreath {
+      0%, 100% { opacity: 0.88; filter: drop-shadow(0 0 10px var(--visor-cyan)); }
+      50% { opacity: 1; filter: drop-shadow(0 0 18px var(--visor-cyan)); }
+    }
+
+    .reticle-group {
+      transition: transform 0.1s ease-out;
+      transform-origin: 200px 185px;
+    }
+
+    /* Mission / Deployment Preset Strip */
+    .mission-strip {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+    }
+
+    .mission-pill {
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(0, 229, 255, 0.22);
+      background: rgba(8, 19, 30, 0.8);
+      color: var(--text-secondary);
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.15s ease;
+    }
+
+    .mission-pill:hover {
+      border-color: var(--visor-cyan);
+      background: rgba(0, 229, 255, 0.1);
+      color: var(--text-primary);
+    }
+
+    .mission-pill.active {
+      border-color: var(--squad-accent);
+      background: linear-gradient(135deg, var(--squad-accent-soft), rgba(0, 229, 255, 0.08));
+      color: #ffffff;
+      box-shadow: inset 0 0 12px var(--squad-accent-soft);
+    }
+
+    .mission-name {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .mission-meta {
+      display: block;
+      font-size: 10px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .mission-pill.active .mission-meta {
+      color: var(--visor-cyan);
+    }
+
+    /* Deploy Action Footer */
+    .deploy-footer {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .deploy-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .deploy-btn-main {
+      flex: 1 1 240px;
+      padding: 14px 22px;
+      font-size: 14px;
+      letter-spacing: 0.14em;
+      border-radius: var(--radius-sm);
+      clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+    }
+
+    .cli-preview {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--visor-cyan);
+      background: rgba(3, 9, 15, 0.92);
+      border: 1px solid rgba(0, 229, 255, 0.24);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .cli-preview code {
+      white-space: nowrap;
+      overflow-x: auto;
+      flex: 1;
+      min-width: 0;
+      scrollbar-width: thin;
+    }
+
+    .cli-preview button {
+      flex-shrink: 0;
+    }
+
+    /* Settings Forms & Grids */
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+    }
+
+    .setting-card {
+      background: var(--bg-card);
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .setting-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .setting-label {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-primary);
+    }
+
+    .setting-val {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--visor-cyan);
+      font-weight: 700;
+    }
+
+    .setting-desc {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    select, input[type="text"] {
+      width: 100%;
+      background: rgba(4, 11, 18, 0.95);
+      border: 1px solid rgba(0, 229, 255, 0.32);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      outline: none;
+    }
+
+    select:focus, input[type="text"]:focus {
+      border-color: var(--visor-cyan);
+      box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.18);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--visor-cyan);
+      cursor: pointer;
+    }
+
+    /* Keybind Matrix */
+    .keybind-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .keybind-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      background: var(--bg-card);
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: var(--radius-sm);
+    }
+
+    .keybind-action {
+      font-size: 12px;
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .keybind-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+      display: block;
+    }
+
+    .keybind-btn {
+      min-width: 64px;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--visor-cyan-border);
+      background: rgba(0, 229, 255, 0.1);
+      color: var(--visor-cyan);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      text-transform: uppercase;
+    }
+
+    .keybind-btn.listening {
+      border-color: var(--squad-accent);
+      background: var(--squad-accent-soft);
+      color: var(--squad-accent);
+      animation: pulseBorder 0.9s infinite;
+    }
+
+    @keyframes pulseBorder {
+      0%, 100% { box-shadow: 0 0 0 0 var(--squad-accent-border); }
+      50% { box-shadow: 0 0 0 4px var(--squad-accent-soft); }
+    }
+
+    /* Recomp Mods List */
+    .mod-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mod-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 13px;
+      background: var(--bg-card);
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: var(--radius-sm);
+      transition: border-color 0.15s ease;
+    }
+
+    .mod-card.enabled {
+      border-left: 3px solid var(--ok-green);
+    }
+
+    .mod-info {
+      min-width: 0;
+    }
+
+    .mod-title {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .mod-tag {
+      font-size: 9px;
+      padding: 2px 6px;
+      border-radius: 3px;
+      background: rgba(0, 229, 255, 0.12);
+      color: var(--visor-cyan);
+      letter-spacing: 0.08em;
+    }
+
+    .mod-desc {
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .ini-box {
+      margin-top: 14px;
+      background: #03080e;
+      border: 1px solid rgba(0, 229, 255, 0.24);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #9be8ff;
+      white-space: pre;
+      overflow-x: auto;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    /* Diagnostics Console */
+    .diag-terminal {
+      background: #02060b;
+      border: 1px solid rgba(0, 229, 255, 0.28);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      height: 290px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .log-line {
+      display: flex;
+      gap: 8px;
+      line-height: 1.4;
+    }
+
+    .log-ts { color: var(--text-muted); flex-shrink: 0; }
+    .log-info { color: #8fe8ff; }
+    .log-ok { color: var(--ok-green); }
+    .log-warn { color: var(--warn-amber); }
+    .log-accent { color: var(--squad-accent); }
+
+    .scan-bar-wrap {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(12, 26, 40, 0.95);
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--visor-cyan), var(--squad-accent));
+      box-shadow: 0 0 12px var(--visor-cyan);
+      transition: width 0.2s ease;
+    }
+
+    /* Right Wing: Delta Squad Roster & Vitals */
+    .squad-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .squad-card {
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-card);
+      border: 1px solid rgba(0, 229, 255, 0.18);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .squad-card:hover {
+      background: var(--bg-card-hover);
+      border-color: rgba(0, 229, 255, 0.45);
+    }
+
+    .squad-card.active {
+      border-color: var(--squad-accent);
+      background: linear-gradient(135deg, var(--squad-accent-soft), rgba(9, 20, 32, 0.92));
+      box-shadow: 0 0 16px var(--squad-accent-soft);
+    }
+
+    .squad-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .squad-id {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .squad-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .squad-role {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+
+    .vital-bars {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .vital-mini {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .vital-lbl {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      color: var(--text-muted);
+    }
+
+    .vital-track {
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .vital-fill-shield {
+      height: 100%;
+      background: var(--visor-cyan);
+      box-shadow: 0 0 6px var(--visor-cyan);
+    }
+
+    .vital-fill-hp {
+      height: 100%;
+      background: var(--ok-green);
+    }
+
+    .summary-kv {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(0, 229, 255, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      color: var(--text-secondary);
+    }
+
+    .kv-row strong {
+      color: var(--text-primary);
+      text-align: right;
+    }
+
+    /* Launch Sequence Modal Overlay */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(2, 7, 13, 0.84);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-box {
+      width: min(560px, 100%);
+      background: #07121d;
+      border: 1px solid var(--visor-cyan);
+      border-top: 3px solid var(--squad-accent);
+      border-radius: var(--radius-md);
+      box-shadow: 0 0 42px rgba(0, 229, 255, 0.22);
+      overflow: hidden;
+    }
+
+    .modal-body {
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .boot-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .boot-step {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(10, 22, 34, 0.72);
+      border: 1px solid rgba(0, 229, 255, 0.14);
+      color: var(--text-muted);
+    }
+
+    .boot-step.running {
+      border-color: var(--visor-cyan);
+      color: var(--visor-cyan);
+    }
+
+    .boot-step.done {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #bbf7d0;
+    }
+
+    /* Toast Notification */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 95;
+      background: rgba(6, 17, 28, 0.96);
+      border: 1px solid var(--visor-cyan);
+      border-left: 4px solid var(--squad-accent);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius-sm);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 1120px) {
+      .hud-grid {
+        grid-template-columns: 210px minmax(0, 1fr);
+      }
+      .hud-right-rail {
+        grid-column: 1 / -1;
+      }
+      .squad-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      }
+    }
+
+    @media (max-width: 780px) {
+      .launcher-shell {
+        padding: 20px 12px 24px;
+      }
+      .hud-grid {
+        grid-template-columns: 1fr;
+      }
+      .nav-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      }
+      .topbar-telemetry {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="visor-ambient-grid" aria-hidden="true"></div>
+  <div class="visor-grime" id="visorGrime" aria-hidden="true"></div>
+  <div class="wiper-beam" id="wiperBeam" aria-hidden="true"></div>
+  <div class="helmet-vignette" aria-hidden="true"></div>
+  <div class="helmet-bezel-top" aria-hidden="true"></div>
+  <div class="helmet-bezel-bottom" aria-hidden="true"></div>
+
+  <div class="launcher-shell">
+    <!-- TOP TACTICAL TELEMETRY HEADER -->
+    <header class="hud-topbar">
+      <div class="brand-cluster">
+        <div class="brand-emblem" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M3 6.5L12 3L21 6.5V12.5C21 17 17 20.5 12 22C7 20.5 3 17 3 12.5V6.5Z" stroke="var(--visor-cyan)" stroke-width="1.6" />
+            <path d="M6.5 9.5H17.5V11.8H13.3V18.2H10.7V11.8H6.5V9.5Z" fill="var(--visor-cyan)" />
+          </svg>
+        </div>
+        <div class="brand-titles">
+          <span class="brand-eyebrow">8GRAMLABS // STATIC RECOMPILATION</span>
+          <h1 class="brand-main">
+            PROJECT DELTA
+            <span class="build-pill">KATARN-OS v3.1</span>
+            <span class="build-pill" id="activeCallsignPill">RC-1138 BOSS</span>
+          </h1>
+        </div>
+      </div>
+
+      <div class="topbar-telemetry">
+        <div class="telemetry-chip">
+          <span class="status-dot"></span>
+          <span>XBE RECOMP:</span>
+          <strong>VERIFIED</strong>
+        </div>
+        <div class="telemetry-chip">
+          <span>RENDERER:</span>
+          <strong id="topRendererLabel">DX12</strong>
+        </div>
+        <div class="telemetry-chip">
+          <span>TARGET:</span>
+          <strong id="topTargetLabel">2560x1440 @ 120</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-cyan" id="btnWiper" title="Trigger Katarn Visor Laser Wiper">
+          <span>⚡</span> VISOR WIPER
+        </button>
+        <button type="button" class="btn" id="btnAudioToggle" aria-pressed="true">
+          SFX: ON
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN 3-COLUMN HUD WORKSPACE -->
+    <main class="hud-grid">
+      <!-- LEFT WING: NAVIGATION & QUICK TOGGLES -->
+      <aside class="hud-panel">
+        <div class="panel-header">
+          <span class="panel-title">HUD MODULES</span>
+          <span class="panel-sub">NAV-01</span>
+        </div>
+        <div class="panel-body">
+          <nav class="nav-list" aria-label="Launcher Modules">
+            <button type="button" class="nav-btn active" data-tab="deploy">
+              <span>Deploy Deck</span>
+              <span class="nav-code">01</span>
+            </button>
+            <button type="button" class="nav-btn" data-tab="optics">
+              <span>Optics &amp; Display</span>
+              <span class="nav-code">02</span>
+            </button>
+            <button type="button" class="nav-btn" data-tab="armory">
+              <span>Armory &amp; Input</span>
+              <span class="nav-code">03</span>
+            </button>
+            <button type="button" class="nav-btn" data-tab="recomp">
+              <span>Recomp &amp; Mods</span>
+              <span class="nav-code">04</span>
+            </button>
+            <button type="button" class="nav-btn" data-tab="diagnostics">
+              <span>Diagnostics</span>
+              <span class="nav-code">05</span>
+            </button>
+          </nav>
+
+          <div class="quick-toggles">
+            <div class="quick-label">Quick Overrides</div>
+            <label class="toggle-row">
+              <span>Borderless Window</span>
+              <span class="switch">
+                <input type="checkbox" id="chkBorderless" checked />
+                <span class="slider"></span>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <span>Skip Intro Movies</span>
+              <span class="switch">
+                <input type="checkbox" id="chkSkipIntro" checked />
+                <span class="slider"></span>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <span>Debug Telemetry HUD</span>
+              <span class="switch">
+                <input type="checkbox" id="chkDebugHud" />
+                <span class="slider"></span>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <span>High-Contrast Visor</span>
+              <span class="switch">
+                <input type="checkbox" id="chkHighContrast" />
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>
+        </div>
+      </aside>
+
+      <!-- CENTER VIEWPORT -->
+      <section class="hud-panel">
+        <!-- TAB 1: DEPLOY DECK -->
+        <div class="view-section active" id="tab-deploy">
+          <div class="panel-header">
+            <span class="panel-title">KATARN-CLASS T-VISOR COMMAND</span>
+            <span class="panel-sub" id="deployStatusBadge">STATUS: COMBAT READY</span>
+          </div>
+
+          <div class="helmet-stage" id="helmetStage">
+            <div class="stage-hud-row">
+              <span>OPTICS: <strong>LOCKED</strong></span>
+              <span>SHIELD CAP: <strong id="stageShieldVal">100%</strong></span>
+            </div>
+
+            <!-- Interactive Katarn-Class Clone Commando Helmet SVG -->
+            <div class="helmet-svg-wrap">
+              <svg class="helmet-svg" viewBox="0 0 400 370" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Katarn-Class Clone Commando Helmet with glowing cyan T-Visor">
+                <defs>
+                  <linearGradient id="armorShell" x1="200" y1="20" x2="200" y2="350" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#223242" />
+                    <stop offset="48%" stop-color="#13202d" />
+                    <stop offset="100%" stop-color="#09111a" />
+                  </linearGradient>
+                  <linearGradient id="armorHighlight" x1="80" y1="40" x2="320" y2="280" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#4e6b85" stop-opacity="0.65" />
+                    <stop offset="50%" stop-color="#1d3247" stop-opacity="0.2" />
+                    <stop offset="100%" stop-color="#00e5ff" stop-opacity="0.25" />
+                  </linearGradient>
+                  <linearGradient id="tVisorGrad" x1="200" y1="138" x2="200" y2="275" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#a8f7ff" />
+                    <stop offset="32%" stop-color="#00e5ff" />
+                    <stop offset="100%" stop-color="#007aa6" />
+                  </linearGradient>
+                  <clipPath id="visorClip">
+                    <path d="M98 152 L145 144 L200 148 L255 144 L302 152 L292 184 L222 188 L215 268 L200 278 L185 268 L178 188 L108 184 Z" />
+                  </clipPath>
+                </defs>
+
+                <!-- Outer tactical radar ring -->
+                <circle cx="200" cy="185" r="168" stroke="rgba(0,229,255,0.14)" stroke-width="1" stroke-dasharray="6 6" />
+                <circle cx="200" cy="185" r="154" stroke="rgba(0,229,255,0.08)" stroke-width="1" />
+
+                <!-- Left & Right Ear Rangefinder / Comms Pods -->
+                <path d="M58 148 L82 136 L86 228 L60 218 Z" fill="#0d1824" stroke="#36526b" stroke-width="2" />
+                <rect x="64" y="160" width="12" height="42" rx="2" fill="#182a3b" stroke="var(--visor-cyan)" stroke-opacity="0.5" />
+                <path d="M342 148 L318 136 L314 228 L340 218 Z" fill="#0d1824" stroke="#36526b" stroke-width="2" />
+                <rect x="324" y="160" width="12" height="42" rx="2" fill="#182a3b" stroke="var(--visor-cyan)" stroke-opacity="0.5" />
+
+                <!-- Right side comm antenna -->
+                <line x1="336" y1="142" x2="346" y2="54" stroke="#4d6d88" stroke-width="3" stroke-linecap="round" />
+                <circle cx="346" cy="52" r="4" fill="var(--squad-accent)" />
+
+                <!-- Main Katarn Helmet Dome & Jaw -->
+                <path d="M90 135 C90 62, 138 28, 200 28 C262 28, 310 62, 310 135 L322 225 L292 308 L244 338 L200 344 L156 338 L108 308 L78 225 Z"
+                      fill="url(#armorShell)" stroke="#4c6b86" stroke-width="2.5" />
+
+                <!-- Helmet Crest / Mohican Fin -->
+                <path d="M186 28 L214 28 L219 116 L200 124 L181 116 Z" fill="#172736" stroke="#4e6e8a" stroke-width="1.8" />
+                <!-- Dynamic Squad Accent Stripe on Crest -->
+                <path d="M194 34 L206 34 L209 112 L200 118 L191 112 Z" fill="var(--squad-accent)" opacity="0.92" />
+
+                <!-- Squad Shoulder/Brow Markings -->
+                <path d="M114 96 L154 78 L158 92 L118 110 Z" fill="var(--squad-accent)" opacity="0.85" />
+                <path d="M286 96 L246 78 L242 92 L282 110 Z" fill="var(--squad-accent)" opacity="0.85" />
+
+                <!-- Heavy Brow Ridge -->
+                <path d="M84 142 L144 128 L200 134 L256 128 L316 142 L310 156 L255 142 L200 147 L145 142 L90 156 Z"
+                      fill="#0b1520" stroke="#537591" stroke-width="1.6" />
+
+                <!-- Recessed Cheek Plates -->
+                <path d="M90 198 L166 206 L172 284 L120 294 L88 232 Z" fill="#0d1824" stroke="#2d475e" stroke-width="1.6" />
+                <path d="M310 198 L234 206 L228 284 L280 294 L312 232 Z" fill="#0d1824" stroke="#2d475e" stroke-width="1.6" />
+
+                <!-- Glowing Katarn T-Visor -->
+                <g class="tvisor-glow-pulse">
+                  <path d="M98 152 L145 144 L200 148 L255 144 L302 152 L292 184 L222 188 L215 268 L200 278 L185 268 L178 188 L108 184 Z"
+                        fill="url(#tVisorGrad)" stroke="#d6fbff" stroke-width="2" />
+                </g>
+
+                <!-- Interactive Reticle & Scanlines inside T-Visor -->
+                <g clip-path="url(#visorClip)">
+                  <line x1="95" y1="160" x2="305" y2="160" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1" />
+                  <line x1="95" y1="170" x2="305" y2="170" stroke="#002b3d" stroke-opacity="0.32" stroke-width="1.5" />
+                  <line x1="95" y1="180" x2="305" y2="180" stroke="#002b3d" stroke-opacity="0.28" stroke-width="1.5" />
+                  <g class="reticle-group" id="visorReticle">
+                    <circle cx="200" cy="168" r="14" stroke="#032636" stroke-width="1.6" />
+                    <circle cx="200" cy="168" r="4" fill="#ffffff" />
+                    <line x1="176" y1="168" x2="188" y2="168" stroke="#032636" stroke-width="1.6" />
+                    <line x1="212" y1="168" x2="224" y2="168" stroke="#032636" stroke-width="1.6" />
+                    <line x1="200" y1="148" x2="200" y2="157" stroke="#032636" stroke-width="1.6" />
+                    <line x1="200" y1="179" x2="200" y2="190" stroke="#032636" stroke-width="1.6" />
+                  </g>
+                </g>
+
+                <!-- Vocoder / Chin Breather Assembly -->
+                <path d="M164 294 L236 294 L228 332 L172 332 Z" fill="#09131d" stroke="#45647e" stroke-width="1.8" />
+                <line x1="176" y1="304" x2="224" y2="304" stroke="var(--visor-cyan)" stroke-opacity="0.65" stroke-width="2" />
+                <line x1="179" y1="313" x2="221" y2="313" stroke="var(--visor-cyan)" stroke-opacity="0.45" stroke-width="2" />
+                <line x1="183" y1="322" x2="217" y2="322" stroke="var(--visor-cyan)" stroke-opacity="0.3" stroke-width="2" />
+
+                <!-- Cheek Respirator Filters -->
+                <circle cx="136" cy="274" r="11" fill="#08111a" stroke="#45647e" stroke-width="1.8" />
+                <circle cx="136" cy="274" r="4" fill="var(--squad-accent)" opacity="0.85" />
+                <circle cx="264" cy="274" r="11" fill="#08111a" stroke="#45647e" stroke-width="1.8" />
+                <circle cx="264" cy="274" r="4" fill="var(--squad-accent)" opacity="0.85" />
+
+                <!-- Specular Armor Rim Highlight -->
+                <path d="M104 128 C108 68, 148 38, 200 38 C252 38, 292 68, 296 128" stroke="url(#armorHighlight)" stroke-width="2" fill="none" />
+              </svg>
+            </div>
+
+            <div class="stage-hud-row">
+              <span>CAMPAIGN: <strong id="stageMissionName">GEONOSIS</strong></span>
+              <span>FOV: <strong id="stageFovVal">95°</strong></span>
+            </div>
+
+            <!-- Deployment Mission Preset Selector -->
+            <div class="mission-strip" id="missionStrip" role="radiogroup" aria-label="Deployment Mission">
+              <button type="button" class="mission-pill active" data-mission="campaign">
+                <span class="mission-name">Continue Campaign</span>
+                <span class="mission-meta">Resume Last Save</span>
+              </button>
+              <button type="button" class="mission-pill" data-mission="geonosis">
+                <span class="mission-name">Geonosis</span>
+                <span class="mission-meta">Act I // Sun Fac</span>
+              </button>
+              <button type="button" class="mission-pill" data-mission="prosecutor">
+                <span class="mission-name">RAS Prosecutor</span>
+                <span class="mission-meta">Act II // Ghost Ship</span>
+              </button>
+              <button type="button" class="mission-pill" data-mission="kashyyyk">
+                <span class="mission-name">Kashyyyk</span>
+                <span class="mission-meta">Act III // Kachirho</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="deploy-footer">
+            <div class="deploy-row">
+              <button type="button" class="btn btn-accent deploy-btn-main" id="btnDeployMain">
+                ▶ DEPLOY // LAUNCH PROJECT DELTA
+              </button>
+              <button type="button" class="btn" id="btnExportIni">
+                EXPORT .INI
+              </button>
+            </div>
+            <div class="cli-preview">
+              <code id="cliCommandText">project_delta.exe -dx12 -res=2560x1440 -fps=120 -fov=95 -borderless -skipintro</code>
+              <button type="button" class="btn" id="btnCopyCli" style="padding: 4px 8px; font-size: 10px;">COPY</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: OPTICS & DISPLAY -->
+        <div class="view-section" id="tab-optics">
+          <div class="panel-header">
+            <span class="panel-title">OPTICS &amp; KATARN RENDERER</span>
+            <span class="panel-sub">VIDEO / SHADERS</span>
+          </div>
+          <div class="panel-body">
+            <div class="settings-grid">
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="selBackend">Graphics API</label>
+                  <span class="setting-val" id="valBackend">DX12</span>
+                </div>
+                <select id="selBackend">
+                  <option value="dx12">DirectX 12 (Recommended)</option>
+                  <option value="vulkan">Vulkan 1.3</option>
+                  <option value="d3d11">Direct3D 11 (Legacy)</option>
+                </select>
+                <span class="setting-desc">Translates OG Xbox NV2A register combiners to native shaders.</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="selResolution">Resolution</label>
+                  <span class="setting-val" id="valResolution">2560x1440</span>
+                </div>
+                <select id="selResolution">
+                  <option value="1280x720">1280 × 720 (HD)</option>
+                  <option value="1920x1080">1920 × 1080 (FHD)</option>
+                  <option value="2560x1440" selected>2560 × 1440 (QHD)</option>
+                  <option value="3440x1440">3440 × 1440 (21:9 Ultrawide)</option>
+                  <option value="3840x2160">3840 × 2160 (4K UHD)</option>
+                </select>
+                <span class="setting-desc">Native framebuffer target with automatic HUD aspect scaling.</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="selAA">Anti-Aliasing</label>
+                  <span class="setting-val" id="valAA">MSAA 4x</span>
+                </div>
+                <select id="selAA">
+                  <option value="off">Off (Raw Pixels)</option>
+                  <option value="fxaa">FXAA (Fast)</option>
+                  <option value="msaa4x" selected>MSAA 4x</option>
+                  <option value="taa">TAA (Temporal)</option>
+                </select>
+                <span class="setting-desc">Edge smoothing for Katarn visor geometry and weapon models.</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="rngFps">Frame Rate Cap</label>
+                  <span class="setting-val" id="valFps">120 FPS</span>
+                </div>
+                <input type="range" id="rngFps" min="30" max="240" step="10" value="120" />
+                <span class="setting-desc">Decoupled Unreal 2.0 physics tickrate; 240 enables uncapped mode.</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="rngFov">Horizontal FOV</label>
+                  <span class="setting-val" id="valFov">95°</span>
+                </div>
+                <input type="range" id="rngFov" min="75" max="115" step="1" value="95" />
+                <span class="setting-desc">Adjusts helmet T-visor peripheral view without stretching weapon arms.</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="rngVisorOpacity">Visor Rim Opacity</label>
+                  <span class="setting-val" id="valVisorOpacity">85%</span>
+                </div>
+                <input type="range" id="rngVisorOpacity" min="20" max="100" step="5" value="85" />
+                <span class="setting-desc">Controls inner helmet bezel prominence during active combat.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: ARMORY & INPUT -->
+        <div class="view-section" id="tab-armory">
+          <div class="panel-header">
+            <span class="panel-title">ARMORY &amp; SQUAD CONTROLS</span>
+            <span class="panel-sub">MOUSE / XINPUT</span>
+          </div>
+          <div class="panel-body">
+            <div class="settings-grid">
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="rngSens">Mouse Sensitivity</label>
+                  <span class="setting-val" id="valSens">3.5</span>
+                </div>
+                <input type="range" id="rngSens" min="0.5" max="10.0" step="0.1" value="3.5" />
+                <span class="setting-desc">Direct raw Win32 WM_INPUT delta scaling (zero Xbox stick smoothing).</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <label class="setting-label" for="rngDeadzone">Gamepad Deadzone</label>
+                  <span class="setting-val" id="valDeadzone">12%</span>
+                </div>
+                <input type="range" id="rngDeadzone" min="0" max="30" step="1" value="12" />
+                <span class="setting-desc">Radial inner deadzone for XInput / DualSense controllers.</span>
+              </div>
+
+              <div class="setting-card">
+                <div class="setting-head">
+                  <span class="setting-label">Input Modifiers</span>
+                </div>
+                <label class="toggle-row">
+                  <span>Raw Mouse Input</span>
+                  <span class="switch">
+                    <input type="checkbox" id="chkRawMouse" checked />
+                    <span class="slider"></span>
+                  </span>
+                </label>
+                <label class="toggle-row">
+                  <span>Invert Y-Axis</span>
+                  <span class="switch">
+                    <input type="checkbox" id="chkInvertY" />
+                    <span class="slider"></span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div style="margin-top: 16px; display: flex; justify-content: space-between; align-items: center;">
+              <span class="quick-label">Tactical Squad Keybinds (Click a key to rebind)</span>
+              <button type="button" class="btn" id="btnResetBinds" style="padding: 5px 9px; font-size: 10px;">RESET BINDS</button>
+            </div>
+            <div class="keybind-list" id="keybindList"></div>
+          </div>
+        </div>
+
+        <!-- TAB 4: RECOMP & MODS -->
+        <div class="view-section" id="tab-recomp">
+          <div class="panel-header">
+            <span class="panel-title">8GRAMLABS RECOMP PATCHES &amp; MODS</span>
+            <span class="panel-sub" id="activeModsCount">4 ACTIVE</span>
+          </div>
+          <div class="panel-body">
+            <div class="mod-list" id="modList"></div>
+
+            <div style="margin-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span class="quick-label">Live delta_config.ini Preview</span>
+              <div style="display: flex; gap: 8px;">
+                <button type="button" class="btn" id="btnCopyIni" style="padding: 5px 10px; font-size: 10px;">COPY INI</button>
+                <button type="button" class="btn btn-cyan" id="btnDownloadIni" style="padding: 5px 10px; font-size: 10px;">DOWNLOAD .INI</button>
+              </div>
+            </div>
+            <pre class="ini-box" id="iniPreviewBox"></pre>
+          </div>
+        </div>
+
+        <!-- TAB 5: DIAGNOSTICS -->
+        <div class="view-section" id="tab-diagnostics">
+          <div class="panel-header">
+            <span class="panel-title">KATARN TELEMETRY &amp; INTEGRITY CONSOLE</span>
+            <span class="panel-sub">LIVE STREAM</span>
+          </div>
+          <div class="panel-body">
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+              <button type="button" class="btn btn-cyan" id="btnRunScan">RUN INTEGRITY SCAN</button>
+              <button type="button" class="btn" id="btnSimulateSplatter">TEST VISOR SPLATTER</button>
+              <button type="button" class="btn" id="btnClearLog">CLEAR CONSOLE</button>
+              <button type="button" class="btn btn-danger" id="btnResetAll">FACTORY RESET</button>
+            </div>
+
+            <div class="diag-terminal" id="diagTerminal" aria-live="polite"></div>
+
+            <div class="scan-bar-wrap">
+              <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10px; color: var(--text-secondary);">
+                <span id="scanStatusLabel">INTEGRITY SCAN: IDLE</span>
+                <span id="scanPctLabel">0%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="scanProgressFill"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT WING: DELTA SQUAD ROSTER & LIVE CONFIG SUMMARY -->
+      <aside class="hud-panel hud-right-rail">
+        <div class="panel-header">
+          <span class="panel-title">DELTA SQUAD PROFILES</span>
+          <span class="panel-sub">HUD CALIBRATION</span>
+        </div>
+        <div class="panel-body">
+          <div class="squad-list" id="squadList"></div>
+
+          <div class="summary-kv">
+            <div class="quick-label" style="margin-bottom: 2px;">Active Loadout Summary</div>
+            <div class="kv-row"><span>Mission Target</span><strong id="sumMission">Continue Campaign</strong></div>
+            <div class="kv-row"><span>Display Mode</span><strong id="sumDisplay">2560x1440 Borderless</strong></div>
+            <div class="kv-row"><span>Frame Cap / FOV</span><strong id="sumPerf">120 FPS / 95°</strong></div>
+            <div class="kv-row"><span>Mouse Pipeline</span><strong id="sumMouse">Raw Input (3.5)</strong></div>
+            <div class="kv-row"><span>Recomp Patches</span><strong id="sumMods">4 / 5 Enabled</strong></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- LAUNCH SEQUENCE MODAL -->
+  <div class="modal-backdrop" id="launchModal" role="dialog" aria-modal="true" aria-labelledby="launchModalTitle">
+    <div class="modal-box">
+      <div class="panel-header">
+        <span class="panel-title" id="launchModalTitle">PROJECT DELTA // DEPLOYMENT SEQUENCE</span>
+        <span class="panel-sub" id="launchModalTag">INITIALIZING</span>
+      </div>
+      <div class="modal-body">
+        <div class="boot-steps" id="bootStepsList"></div>
+        <div class="progress-track">
+          <div class="progress-fill" id="launchProgressFill"></div>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+          <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);" id="launchFooterMsg">
+            Preparing Katarn-class runtime hooks...
+          </span>
+          <button type="button" class="btn btn-danger" id="btnCloseLaunch">ABORT</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const STORAGE_KEY = "8gramlabs_project_delta_launcher_v1";
+
+      const SQUAD_PROFILES = [
+        {
+          id: "boss",
+          code: "RC-1138",
+          name: "BOSS",
+          role: "Squad Leader",
+          accent: "#ff7a1a",
+          accentSoft: "rgba(255, 122, 26, 0.16)",
+          accentBorder: "rgba(255, 122, 26, 0.55)",
+          shield: 100,
+          hp: 100
+        },
+        {
+          id: "fixer",
+          code: "RC-1140",
+          name: "FIXER",
+          role: "Slicer / Tech",
+          accent: "#22c55e",
+          accentSoft: "rgba(34, 197, 94, 0.16)",
+          accentBorder: "rgba(34, 197, 94, 0.55)",
+          shield: 100,
+          hp: 98
+        },
+        {
+          id: "scorch",
+          code: "RC-1262",
+          name: "SCORCH",
+          role: "Demolitions",
+          accent: "#eab308",
+          accentSoft: "rgba(234, 179, 8, 0.16)",
+          accentBorder: "rgba(234, 179, 8, 0.55)",
+          shield: 94,
+          hp: 100
+        },
+        {
+          id: "sev",
+          code: "RC-1207",
+          name: "SEV",
+          role: "Recon Sniper",
+          accent: "#ef4444",
+          accentSoft: "rgba(239, 68, 68, 0.16)",
+          accentBorder: "rgba(239, 68, 68, 0.55)",
+          shield: 100,
+          hp: 96
+        }
+      ];
+
+      const MISSIONS = {
+        campaign: { label: "Continue Campaign", flag: "-continue" },
+        geonosis: { label: "Geonosis", flag: "-map=GEO_01A" },
+        prosecutor: { label: "RAS Prosecutor", flag: "-map=RAS_01A" },
+        kashyyyk: { label: "Kashyyyk", flag: "-map=YYY_01A" }
+      };
+
+      const DEFAULT_KEYBINDS = [
+        { id: "formUp", label: "Form Up", desc: "Recall Delta Squad to position", key: "F1" },
+        { id: "searchDestroy", label: "Search & Destroy", desc: "Engage hostiles in sector", key: "F2" },
+        { id: "secureArea", label: "Secure Area", desc: "Hold defensive perimeter", key: "F3" },
+        { id: "cancelOrder", label: "Cancel Maneuver", desc: "Abort active squad task", key: "F4" },
+        { id: "visorMode", label: "Tactical Visor Mode", desc: "Toggle low-light amplification", key: "V" },
+        { id: "visorWiper", label: "Laser Visor Wiper", desc: "Clear visor splatter & grime", key: "R" }
+      ];
+
+      const DEFAULT_MODS = [
+        {
+          id: "physicsFix",
+          name: "High-FPS Physics Timestep Fix",
+          tag: "CORE",
+          desc: "Stabilizes Unreal 2.0 ragdolls, jump arcs, and mouse turn speed above 60 FPS.",
+          enabled: true
+        },
+        {
+          id: "katarnHd",
+          name: "Katarn HD Visor & Bump-Map Pack",
+          tag: "VISUAL",
+          desc: "4x upscaled helmet interior shaders, specular metal maps, and DC-17m textures.",
+          enabled: true
+        },
+        {
+          id: "xboxDsp",
+          name: "OG Xbox EAX / NVAPU Spatial Audio",
+          tag: "AUDIO",
+          desc: "Restores hardware reverb zones and original console helmet vocoder filtering.",
+          enabled: true
+        },
+        {
+          id: "squadAi",
+          name: "Enhanced Delta Squad Pathing",
+          tag: "AI",
+          desc: "Improves breach-and-clear cover snapping and bacta station revive priority.",
+          enabled: true
+        },
+        {
+          id: "unlockChapters",
+          name: "Unlock All Campaign Sectors",
+          tag: "UTILITY",
+          desc: "Unlocks every Geonosis, Prosecutor, and Kashyyyk deployment checkpoint.",
+          enabled: false
+        }
+      ];
+
+      function getDefaultState() {
+        return {
+          activeTab: "deploy",
+          squadId: "boss",
+          mission: "campaign",
+          sfxEnabled: true,
+          borderless: true,
+          skipIntro: true,
+          debugHud: false,
+          highContrast: false,
+          backend: "dx12",
+          resolution: "2560x1440",
+          aa: "msaa4x",
+          fps: 120,
+          fov: 95,
+          visorOpacity: 85,
+          sensitivity: 3.5,
+          deadzone: 12,
+          rawMouse: true,
+          invertY: false,
+          keybinds: DEFAULT_KEYBINDS.map(k => ({ ...k })),
+          mods: DEFAULT_MODS.map(m => ({ ...m }))
+        };
+      }
+
+      function loadState() {
+        const base = getDefaultState();
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return base;
+          const parsed = JSON.parse(raw);
+          return {
+            ...base,
+            ...parsed,
+            keybinds: Array.isArray(parsed.keybinds) ? parsed.keybinds : base.keybinds,
+            mods: Array.isArray(parsed.mods) ? parsed.mods : base.mods
+          };
+        } catch (err) {
+          return base;
+        }
+      }
+
+      let state = loadState();
+      let listeningKeybindId = null;
+      let audioCtx = null;
+      let scanTimer = null;
+      let launchTimer = null;
+      let toastTimer = null;
+
+      function saveState() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch (err) {
+          // Ignore storage quota / sandbox restrictions
+        }
+      }
+
+      /* Web Audio Tactical Sound Synthesizer */
+      function ensureAudio() {
+        if (!state.sfxEnabled) return null;
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return null;
+          audioCtx = new Ctx();
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      function playSfx(type) {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        if (type === "click") {
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(760, now);
+          osc.frequency.exponentialRampToValueAtTime(340, now + 0.045);
+          gain.gain.setValueAtTime(0.06, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+          osc.start(now);
+          osc.stop(now + 0.055);
+        } else if (type === "wiper") {
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(980, now + 0.35);
+          osc.frequency.exponentialRampToValueAtTime(310, now + 0.72);
+          gain.gain.setValueAtTime(0.045, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
+          osc.start(now);
+          osc.stop(now + 0.78);
+        } else if (type === "launch") {
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(180, now);
+          osc.frequency.exponentialRampToValueAtTime(640, now + 0.25);
+          osc.frequency.exponentialRampToValueAtTime(880, now + 0.45);
+          gain.gain.setValueAtTime(0.08, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+          osc.start(now);
+          osc.stop(now + 0.54);
+        } else if (type === "confirm") {
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.setValueAtTime(780, now + 0.06);
+          gain.gain.setValueAtTime(0.055, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+          osc.start(now);
+          osc.stop(now + 0.17);
+        }
+      }
+
+      /* Toast & Diagnostics Logger */
+      function showToast(msg) {
+        const el = document.getElementById("toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+      }
+
+      function addLog(msg, level = "info") {
+        const term = document.getElementById("diagTerminal");
+        if (!term) return;
+        const now = new Date();
+        const ts = now.toTimeString().slice(0, 8);
+        const line = document.createElement("div");
+        line.className = "log-line";
+        const tsSpan = document.createElement("span");
+        tsSpan.className = "log-ts";
+        tsSpan.textContent = `[${ts}]`;
+        const msgSpan = document.createElement("span");
+        msgSpan.className = `log-${level}`;
+        msgSpan.textContent = msg;
+        line.appendChild(tsSpan);
+        line.appendChild(msgSpan);
+        term.appendChild(line);
+        term.scrollTop = term.scrollHeight;
+      }
+
+      /* CLI & INI Builders */
+      function buildCliCommand() {
+        const parts = [
+          "project_delta.exe",
+          `-${state.backend}`,
+          `-res=${state.resolution}`,
+          state.fps >= 240 ? "-fps=uncapped" : `-fps=${state.fps}`,
+          `-fov=${state.fov}`,
+          `-aa=${state.aa}`,
+          MISSIONS[state.mission] ? MISSIONS[state.mission].flag : "-continue"
+        ];
+        if (state.borderless) parts.push("-borderless");
+        if (state.skipIntro) parts.push("-skipintro");
+        if (state.debugHud) parts.push("-debughud");
+        if (state.rawMouse) parts.push("-rawmouse");
+        return parts.join(" ");
+      }
+
+      function buildIniText() {
+        const squad = SQUAD_PROFILES.find(s => s.id === state.squadId) || SQUAD_PROFILES[0];
+        const enabledMods = state.mods.filter(m => m.enabled).map(m => m.id);
+        const lines = [
+          "; 8GRAMLABS Project Delta — Katarn-Class Launcher Configuration",
+          `[Profile]`,
+          `Callsign=${squad.code}_${squad.name}`,
+          `MissionPreset=${state.mission}`,
+          `HighContrastVisor=${state.highContrast}`,
+          ``,
+          `[Optics]`,
+          `GraphicsAPI=${state.backend.toUpperCase()}`,
+          `Resolution=${state.resolution}`,
+          `Borderless=${state.borderless}`,
+          `AntiAliasing=${state.aa.toUpperCase()}`,
+          `FrameRateCap=${state.fps >= 240 ? 0 : state.fps}`,
+          `HorizontalFOV=${state.fov}`,
+          `VisorRimOpacity=${state.visorOpacity}`,
+          `SkipIntroMovies=${state.skipIntro}`,
+          `DebugTelemetryHUD=${state.debugHud}`,
+          ``,
+          `[Input]`,
+          `RawMouseInput=${state.rawMouse}`,
+          `MouseSensitivity=${Number(state.sensitivity).toFixed(1)}`,
+          `InvertY=${state.invertY}`,
+          `GamepadDeadzone=${state.deadzone}`,
+          ...state.keybinds.map(k => `Bind_${k.id}=${k.key}`),
+          ``,
+          `[RecompPatches]`,
+          `Enabled=${enabledMods.join(",") || "none"}`
+        ];
+        return lines.join("\n");
+      }
+
+      /* Apply Squad Theme & Full UI Sync */
+      function applySquadTheme() {
+        const squad = SQUAD_PROFILES.find(s => s.id === state.squadId) || SQUAD_PROFILES[0];
+        const root = document.documentElement;
+        root.style.setProperty("--squad-accent", squad.accent);
+        root.style.setProperty("--squad-accent-soft", squad.accentSoft);
+        root.style.setProperty("--squad-accent-border", squad.accentBorder);
+        document.getElementById("activeCallsignPill").textContent = `${squad.code} ${squad.name}`;
+        document.getElementById("stageShieldVal").textContent = `${squad.shield}%`;
+      }
+
+      function renderSquadList() {
+        const container = document.getElementById("squadList");
+        container.innerHTML = "";
+        SQUAD_PROFILES.forEach(s => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "squad-card" + (state.squadId === s.id ? " active" : "");
+          btn.innerHTML = `
+            <div class="squad-top">
+              <span class="squad-id">
+                <span class="squad-swatch" style="background:${s.accent}; box-shadow: 0 0 8px ${s.accent};"></span>
+                ${s.code} // ${s.name}
+              </span>
+              <span class="squad-role">${s.role}</span>
+            </div>
+            <div class="vital-bars">
+              <div class="vital-mini">
+                <div class="vital-lbl"><span>SHLD</span><span>${s.shield}%</span></div>
+                <div class="vital-track"><div class="vital-fill-shield" style="width:${s.shield}%"></div></div>
+              </div>
+              <div class="vital-mini">
+                <div class="vital-lbl"><span>VIT</span><span>${s.hp}%</span></div>
+                <div class="vital-track"><div class="vital-fill-hp" style="width:${s.hp}%"></div></div>
+              </div>
+            </div>
+          `;
+          btn.addEventListener("click", () => {
+            state.squadId = s.id;
+            playSfx("confirm");
+            addLog(`Switched Katarn HUD profile to ${s.code} "${s.name}" (${s.role}).`, "accent");
+            saveState();
+            syncUI();
+          });
+          container.appendChild(btn);
+        });
+      }
+
+      function renderKeybinds() {
+        const list = document.getElementById("keybindList");
+        list.innerHTML = "";
+        state.keybinds.forEach(kb => {
+          const row = document.createElement("div");
+          row.className = "keybind-item";
+          const isListening = listeningKeybindId === kb.id;
+          row.innerHTML = `
+            <div>
+              <span class="keybind-action">${kb.label}</span>
+              <span class="keybind-sub">${kb.desc}</span>
+            </div>
+            <button type="button" class="keybind-btn ${isListening ? "listening" : ""}" data-kb="${kb.id}">
+              ${isListening ? "PRESS KEY" : kb.key}
+            </button>
+          `;
+          const btn = row.querySelector("button");
+          btn.addEventListener("click", () => {
+            playSfx("click");
+            listeningKeybindId = isListening ? null : kb.id;
+            renderKeybinds();
+          });
+          list.appendChild(row);
+        });
+      }
+
+      function renderMods() {
+        const list = document.getElementById("modList");
+        list.innerHTML = "";
+        state.mods.forEach(mod => {
+          const card = document.createElement("div");
+          card.className = "mod-card" + (mod.enabled ? " enabled" : "");
+          card.innerHTML = `
+            <div class="mod-info">
+              <div class="mod-title">
+                <span>${mod.name}</span>
+                <span class="mod-tag">${mod.tag}</span>
+              </div>
+              <div class="mod-desc">${mod.desc}</div>
+            </div>
+            <label class="switch" aria-label="Toggle ${mod.name}">
+              <input type="checkbox" ${mod.enabled ? "checked" : ""} />
+              <span class="slider"></span>
+            </label>
+          `;
+          const input = card.querySelector("input");
+          input.addEventListener("change", () => {
+            mod.enabled = input.checked;
+            playSfx("click");
+            addLog(`Recomp patch "${mod.name}" ${mod.enabled ? "ENABLED" : "DISABLED"}.`, mod.enabled ? "ok" : "warn");
+            saveState();
+            syncUI();
+          });
+          list.appendChild(card);
+        });
+      }
+
+      function syncUI() {
+        applySquadTheme();
+        document.body.classList.toggle("high-contrast", state.highContrast);
+
+        // Tabs
+        document.querySelectorAll(".nav-btn").forEach(btn => {
+          btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
+        });
+        document.querySelectorAll(".view-section").forEach(sec => {
+          sec.classList.toggle("active", sec.id === `tab-${state.activeTab}`);
+        });
+
+        // Mission pills
+        document.querySelectorAll(".mission-pill").forEach(pill => {
+          pill.classList.toggle("active", pill.dataset.mission === state.mission);
+        });
+
+        // Topbar & Stage readouts
+        const fpsLabel = state.fps >= 240 ? "UNCAPPED" : `${state.fps} FPS`;
+        document.getElementById("topRendererLabel").textContent = state.backend.toUpperCase();
+        document.getElementById("topTargetLabel").textContent = `${state.resolution} @ ${state.fps >= 240 ? "MAX" : state.fps}`;
+        document.getElementById("btnAudioToggle").textContent = state.sfxEnabled ? "SFX: ON" : "SFX: OFF";
+        document.getElementById("btnAudioToggle").setAttribute("aria-pressed", String(state.sfxEnabled));
+
+        const missionInfo = MISSIONS[state.mission] || MISSIONS.campaign;
+        document.getElementById("stageMissionName").textContent = missionInfo.label.toUpperCase();
+        document.getElementById("stageFovVal").textContent = `${state.fov}°`;
+
+        // Helmet vignette opacity from visor slider
+        const vignette = document.querySelector(".helmet-vignette");
+        if (vignette) {
+          vignette.style.opacity = String(state.visorOpacity / 100);
+        }
+
+        // Inputs
+        document.getElementById("chkBorderless").checked = state.borderless;
+        document.getElementById("chkSkipIntro").checked = state.skipIntro;
+        document.getElementById("chkDebugHud").checked = state.debugHud;
+        document.getElementById("chkHighContrast").checked = state.highContrast;
+        document.getElementById("selBackend").value = state.backend;
+        document.getElementById("valBackend").textContent = state.backend.toUpperCase();
+        document.getElementById("selResolution").value = state.resolution;
+        document.getElementById("valResolution").textContent = state.resolution;
+        document.getElementById("selAA").value = state.aa;
+        document.getElementById("valAA").textContent = state.aa.toUpperCase();
+        document.getElementById("rngFps").value = state.fps;
+        document.getElementById("valFps").textContent = fpsLabel;
+        document.getElementById("rngFov").value = state.fov;
+        document.getElementById("valFov").textContent = `${state.fov}°`;
+        document.getElementById("rngVisorOpacity").value = state.visorOpacity;
+        document.getElementById("valVisorOpacity").textContent = `${state.visorOpacity}%`;
+        document.getElementById("rngSens").value = state.sensitivity;
+        document.getElementById("valSens").textContent = Number(state.sensitivity).toFixed(1);
+        document.getElementById("rngDeadzone").value = state.deadzone;
+        document.getElementById("valDeadzone").textContent = `${state.deadzone}%`;
+        document.getElementById("chkRawMouse").checked = state.rawMouse;
+        document.getElementById("chkInvertY").checked = state.invertY;
+
+        // CLI & INI
+        document.getElementById("cliCommandText").textContent = buildCliCommand();
+        document.getElementById("iniPreviewBox").textContent = buildIniText();
+
+        // Right-rail summary
+        const activeMods = state.mods.filter(m => m.enabled).length;
+        document.getElementById("activeModsCount").textContent = `${activeMods} ACTIVE`;
+        document.getElementById("sumMission").textContent = missionInfo.label;
+        document.getElementById("sumDisplay").textContent = `${state.resolution} ${state.borderless ? "Borderless" : "Exclusive"}`;
+        document.getElementById("sumPerf").textContent = `${fpsLabel} / ${state.fov}°`;
+        document.getElementById("sumMouse").textContent = `${state.rawMouse ? "Raw Input" : "Standard"} (${Number(state.sensitivity).toFixed(1)})`;
+        document.getElementById("sumMods").textContent = `${activeMods} / ${state.mods.length} Enabled`;
+
+        renderSquadList();
+        renderKeybinds();
+        renderMods();
+      }
+
+      /* Copy to clipboard with fallback */
+      function copyText(text, label) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            showToast(`${label} copied to clipboard.`);
+          }).catch(() => fallbackCopy(text, label));
+        } else {
+          fallbackCopy(text, label);
+        }
+      }
+
+      function fallbackCopy(text, label) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          showToast(`${label} copied to clipboard.`);
+        } catch (err) {
+          showToast(`Unable to copy ${label}.`);
+        }
+        document.body.removeChild(ta);
+      }
+
+      /* Download delta_config.ini */
+      function downloadIni() {
+        const blob = new Blob([buildIniText()], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "delta_config.ini";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        playSfx("confirm");
+        addLog("Exported delta_config.ini for Project Delta runtime.", "ok");
+        showToast("Downloaded delta_config.ini");
+      }
+
+      /* Trigger Katarn Laser Visor Wiper */
+      function triggerVisorWiper() {
+        const beam = document.getElementById("wiperBeam");
+        const grime = document.getElementById("visorGrime");
+        beam.classList.remove("sweeping");
+        void beam.offsetWidth;
+        beam.classList.add("sweeping");
+        playSfx("wiper");
+        setTimeout(() => {
+          grime.classList.remove("active");
+        }, 380);
+        addLog("Katarn visor laser wiper sweep completed. Optics clear.", "info");
+      }
+
+      /* Integrity Scan Simulation */
+      function runIntegrityScan() {
+        clearInterval(scanTimer);
+        const fill = document.getElementById("scanProgressFill");
+        const statusEl = document.getElementById("scanStatusLabel");
+        const pctEl = document.getElementById("scanPctLabel");
+        const checks = [
+          "Verifying default.xbe static recompilation symbols...",
+          "Validating NV2A -> " + state.backend.toUpperCase() + " shader cache...",
+          "Checking Unreal 2.0 System/*.u & Maps/*.ctm integrity...",
+          "Confirming Katarn HUD widescreen hook offsets...",
+          "All 8GRAMLABS Project Delta core modules verified (SHA-256 OK)."
+        ];
+        let step = 0;
+        fill.style.width = "0%";
+        statusEl.textContent = "INTEGRITY SCAN: RUNNING";
+        pctEl.textContent = "0%";
+        playSfx("click");
+
+        scanTimer = setInterval(() => {
+          const pct = Math.min(100, (step + 1) * 20);
+          fill.style.width = `${pct}%`;
+          pctEl.textContent = `${pct}%`;
+          addLog(checks[step], step === checks.length - 1 ? "ok" : "info");
+          step++;
+          if (step >= checks.length) {
+            clearInterval(scanTimer);
+            statusEl.textContent = "INTEGRITY SCAN: VERIFIED";
+            playSfx("confirm");
+            showToast("Project Delta integrity verified.");
+          }
+        }, 340);
+      }
+
+      /* Launch Sequence Modal */
+      function startLaunchSequence() {
+        clearInterval(launchTimer);
+        const modal = document.getElementById("launchModal");
+        const stepsEl = document.getElementById("bootStepsList");
+        const fill = document.getElementById("launchProgressFill");
+        const footer = document.getElementById("launchFooterMsg");
+        const tag = document.getElementById("launchModalTag");
+        const closeBtn = document.getElementById("btnCloseLaunch");
+
+        const squad = SQUAD_PROFILES.find(s => s.id === state.squadId) || SQUAD_PROFILES[0];
+        const steps = [
+          `Authenticating ${squad.code} "${squad.name}" Katarn-OS profile`,
+          `Initializing ${state.backend.toUpperCase()} backend (${state.resolution})`,
+          `Mounting Unreal 2.0 assets & ${state.mods.filter(m => m.enabled).length} recomp patches`,
+          `Applying FOV ${state.fov}° & ${state.rawMouse ? "Raw Win32 Mouse" : "Standard Input"} hooks`,
+          `Launching ${MISSIONS[state.mission].label} runtime`
+        ];
+
+        stepsEl.innerHTML = steps.map((txt, idx) =>
+          `<div class="boot-step" id="bootStep_${idx}"><span>${txt}</span><span id="bootState_${idx}">QUEUED</span></div>`
+        ).join("");
+
+        fill.style.width = "0%";
+        tag.textContent = "BOOTING";
+        closeBtn.textContent = "ABORT";
+        footer.textContent = "Executing pre-flight Katarn-class checks...";
+        modal.classList.add("open");
+        playSfx("launch");
+        addLog(`Deployment initiated: ${buildCliCommand()}`, "accent");
+
+        let idx = 0;
+        launchTimer = setInterval(() => {
+          if (idx > 0) {
+            const prev = document.getElementById(`bootStep_${idx - 1}`);
+            const prevSt = document.getElementById(`bootState_${idx - 1}`);
+            if (prev) prev.className = "boot-step done";
+            if (prevSt) prevSt.textContent = "OK";
+          }
+          if (idx < steps.length) {
+            const cur = document.getElementById(`bootStep_${idx}`);
+            const curSt = document.getElementById(`bootState_${idx}`);
+            if (cur) cur.className = "boot-step running";
+            if (curSt) curSt.textContent = "ACTIVE";
+            fill.style.width = `${Math.round(((idx + 0.6) / steps.length) * 100)}%`;
+            idx++;
+          } else {
+            clearInterval(launchTimer);
+            fill.style.width = "100%";
+            tag.textContent = "DEPLOYED";
+            closeBtn.textContent = "CLOSE";
+            footer.textContent = "Runtime handoff ready. Copy CLI or export delta_config.ini to run locally.";
+            playSfx("confirm");
+            addLog("Deployment sequence complete — ready for native executable handoff.", "ok");
+          }
+        }, 460);
+      }
+
+      function closeLaunchModal() {
+        clearInterval(launchTimer);
+        document.getElementById("launchModal").classList.remove("open");
+        playSfx("click");
+      }
+
+      /* Wire Event Listeners */
+      function bindEvents() {
+        // Navigation tabs
+        document.querySelectorAll(".nav-btn").forEach(btn => {
+          btn.addEventListener("click", () => {
+            state.activeTab = btn.dataset.tab;
+            playSfx("click");
+            saveState();
+            syncUI();
+          });
+        });
+
+        // Mission pills
+        document.querySelectorAll(".mission-pill").forEach(pill => {
+          pill.addEventListener("click", () => {
+            state.mission = pill.dataset.mission;
+            playSfx("click");
+            addLog(`Deployment sector selected: ${MISSIONS[state.mission].label}.`, "info");
+            saveState();
+            syncUI();
+          });
+        });
+
+        // Topbar actions
+        document.getElementById("btnWiper").addEventListener("click", triggerVisorWiper);
+        document.getElementById("btnAudioToggle").addEventListener("click", () => {
+          state.sfxEnabled = !state.sfxEnabled;
+          if (state.sfxEnabled) playSfx("confirm");
+          saveState();
+          syncUI();
+        });
+
+        // Deploy & Export
+        document.getElementById("btnDeployMain").addEventListener("click", startLaunchSequence);
+        document.getElementById("btnCloseLaunch").addEventListener("click", closeLaunchModal);
+        document.getElementById("btnExportIni").addEventListener("click", downloadIni);
+        document.getElementById("btnDownloadIni").addEventListener("click", downloadIni);
+        document.getElementById("btnCopyCli").addEventListener("click", () => {
+          playSfx("click");
+          copyText(buildCliCommand(), "Launch CLI");
+        });
+        document.getElementById("btnCopyIni").addEventListener("click", () => {
+          playSfx("click");
+          copyText(buildIniText(), "delta_config.ini");
+        });
+
+        // Quick Toggles
+        const bindCheck = (id, key, label) => {
+          document.getElementById(id).addEventListener("change", (e) => {
+            state[key] = e.target.checked;
+            playSfx("click");
+            addLog(`${label}: ${state[key] ? "ON" : "OFF"}.`, "info");
+            saveState();
+            syncUI();
+          });
+        };
+        bindCheck("chkBorderless", "borderless", "Borderless Window");
+        bindCheck("chkSkipIntro", "skipIntro", "Skip Intro Movies");
+        bindCheck("chkDebugHud", "debugHud", "Debug Telemetry HUD");
+        bindCheck("chkHighContrast", "highContrast", "High-Contrast Visor");
+        bindCheck("chkRawMouse", "rawMouse", "Raw Mouse Input");
+        bindCheck("chkInvertY", "invertY", "Invert Y-Axis");
+
+        // Selects & Sliders
+        const bindVal = (id, key, isNum) => {
+          const el = document.getElementById(id);
+          const ev = el.tagName === "SELECT" ? "change" : "input";
+          el.addEventListener(ev, () => {
+            state[key] = isNum ? Number(el.value) : el.value;
+            saveState();
+            syncUI();
+          });
+        };
+        bindVal("selBackend", "backend", false);
+        bindVal("selResolution", "resolution", false);
+        bindVal("selAA", "aa", false);
+        bindVal("rngFps", "fps", true);
+        bindVal("rngFov", "fov", true);
+        bindVal("rngVisorOpacity", "visorOpacity", true);
+        bindVal("rngSens", "sensitivity", true);
+        bindVal("rngDeadzone", "deadzone", true);
+
+        // Keybind Capture
+        window.addEventListener("keydown", (e) => {
+          if (listeningKeybindId) {
+            e.preventDefault();
+            const keyName = e.key === " " ? "SPACE" : e.key.toUpperCase();
+            const target = state.keybinds.find(k => k.id === listeningKeybindId);
+            if (target) {
+              target.key = keyName;
+              addLog(`Rebound "${target.label}" to [${keyName}].`, "ok");
+              showToast(`${target.label} bound to ${keyName}`);
+            }
+            listeningKeybindId = null;
+            playSfx("confirm");
+            saveState();
+            syncUI();
+          } else if (e.key === "Escape") {
+            closeLaunchModal();
+          }
+        });
+
+        document.getElementById("btnResetBinds").addEventListener("click", () => {
+          state.keybinds = DEFAULT_KEYBINDS.map(k => ({ ...k }));
+          listeningKeybindId = null;
+          playSfx("confirm");
+          addLog("Restored default Delta Squad tactical keybinds.", "warn");
+          saveState();
+          syncUI();
+        });
+
+        // Diagnostics Actions
+        document.getElementById("btnRunScan").addEventListener("click", runIntegrityScan);
+        document.getElementById("btnSimulateSplatter").addEventListener("click", () => {
+          document.getElementById("visorGrime").classList.add("active");
+          playSfx("click");
+          addLog("Simulated Geonosian visor splatter applied. Press VISOR WIPER to clear.", "warn");
+          showToast("Visor splatter active — hit VISOR WIPER to clear.");
+        });
+        document.getElementById("btnClearLog").addEventListener("click", () => {
+          document.getElementById("diagTerminal").innerHTML = "";
+          playSfx("click");
+          addLog("Console buffer cleared.", "info");
+        });
+        document.getElementById("btnResetAll").addEventListener("click", () => {
+          state = getDefaultState();
+          listeningKeybindId = null;
+          saveState();
+          syncUI();
+          playSfx("confirm");
+          addLog("Factory defaults restored across all Katarn-OS modules.", "warn");
+          showToast("Launcher settings reset to defaults.");
+        });
+
+        // Subtle Mouse Tracking on Helmet T-Visor Reticle
+        const stage = document.getElementById("helmetStage");
+        const reticle = document.getElementById("visorReticle");
+        stage.addEventListener("mousemove", (e) => {
+          const rect = stage.getBoundingClientRect();
+          const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+          const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+          const tx = Math.max(-28, Math.min(28, nx * 24));
+          const ty = Math.max(-10, Math.min(12, ny * 10));
+          reticle.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px)`;
+        });
+        stage.addEventListener("mouseleave", () => {
+          reticle.style.transform = "translate(0px, 0px)";
+        });
+      }
+
+      /* Initialize */
+      bindEvents();
+      syncUI();
+      addLog("8GRAMLABS Project Delta Katarn-OS v3.1 initialized.", "ok");
+      addLog("T-Visor optics calibrated. Delta Squad telemetry link online.", "info");
+    })();
+  </script>
+</body>
+</html>

@@ -42,5 +42,26 @@ native Vulkan renderer are the base.
   NtDuplicateObject, RtlCompareString, RtlAnsi<->Unicode, Io* raw requests fail as "no device", ...); fs.c NtDeleteFile.
 - XInput HLE remapped to XDK 5849 VAs (hle.txt). XGetDevices-style 3AC03C and XGetDeviceChanges 3AC07D hooked (log only).
 - THUG cheat unlock removed from XInputGetState. menu.c still has THUG cheat items (career ptr 0x2FCD68): remove.
-- Boot: XAPI init, utility drive format + reboot, saves, FMallocXbox, D3D init. Then UE2 throws C++ exception
-  "Can't resolve package name" (normal control flow in UE2's loader): needs SEH / C++ EH dispatch (in progress).
+- Boot: XAPI init, utility drive format + reboot, saves, FMallocXbox, D3D init, UE2 package loading.
+
+## C++ / SEH exceptions (done 2026-12-07)
+UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map on the disc).
+- lift.py eh_scan: FuncInfo thunks (`mov eax, FuncInfo; jmp __CxxFrameHandler 0x27995B`), unwind actions and catch
+  funclets become strong seeds. A catch funclet's continuation = `mov eax, imm; ret`. Owner of a continuation = the
+  function that references the thunk (f.imms), not the nearest start (bogus mid-function starts exist, e.g. 2AFB2).
+  Continuations are extra flow roots of the owner and never function starts. 253 FuncInfos, 11 catches, 10 conts.
+- Owner functions: `f_X` = landing-pad wrapper (noinline, X86_LANDED in x86rt.h, UCRT `_setjmp(buf, NULL)`:
+  __builtin_setjmp broke when clang inlined the wrapper), body `b_f_X(c, resume)` switches to the continuation.
+- Non-table `jmp reg/mem` -> x86_jmp_indirect (main.c): pad whose conts include the target and ebp == esp0 - 4 ->
+  longjmp; else x86_call_indirect. CRT _JumpToContinuation = 0x2798D2.
+- kernel2.c RtlRaiseException: walks fs:[0], pushes a marker node (handler EH_MARKER_VA, skipped) like NT, calls
+  handlers on the real context (eh_call saves/restores GPRs). RtlUnwind: calls handlers with flags 2|4, unlinks.
+  RC_EHLOG=1 logs raise/frames/continue. C++ throw type + thrown string decoded in the log.
+- build.py: runtime objects now depend on recomp/include/x86rt.h + x86simd.h (stale struct layout bit us once).
+
+## Audio (next)
+- AC97: GLOB_STA codec-ready and bus-master reset bits faked in nv2a.c mmio_read.
+- Lifted DSOUND then spins in DirectSoundCreate (0x32A502 -> loop 0x32D433) waiting on the APU. Plan: HLE the
+  DSOUND API like Underground (dsound.c), mapping every DSOUND entry point called from .text / XACTENG / XMV.
+  oovpa hits (XDK 5849): DirectSoundCreate 32A502, DirectSoundDoWork 328C85, CDirectSound_DownloadEffectsImage
+  327529, XAudioDownloadEffectsImage 328CAE, IDirectSound_SetI3DL2Listener 32A33C (see out/oovpa_5849.txt).
