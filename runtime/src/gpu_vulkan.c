@@ -394,6 +394,7 @@ static void raw_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkI
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &b);
 }
 
+volatile int g_vsync_paces;   /* read by nv2a.c (flip pacing) */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pdev, surface, &caps);
@@ -421,6 +422,19 @@ static int swapchain_create(void) {
     const char *vs = getenv("RC_VSYNC");
     if (vs && *vs == '0')
         for (uint32_t i = 0; i < nm; i++) if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR || modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) pm = modes[i];
+    {   /* FIFO on a ~60 Hz display: present already waits for the display, so nv2a.c's flip pacer stands down. Both
+         * clocks pacing at once beat against each other (55.5 fps everywhere, 2026-12-07). */
+        int hz = 0;
+#ifdef _WIN32
+        MONITORINFOEXW mi = {0};
+        DEVMODEW dm = {0};
+        mi.cbSize = sizeof mi; dm.dmSize = sizeof dm;
+        if (g_hwnd && GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
+            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) hz = (int)dm.dmDisplayFrequency;
+#endif
+        g_vsync_paces = pm == VK_PRESENT_MODE_FIFO_KHR && hz >= 59 && hz <= 61;
+        LOG("[gpu] present mode %d, display %d Hz%s\n", (int)pm, hz, g_vsync_paces ? ": vsync paces the flips" : "");
+    }
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface; ci.minImageCount = want; ci.imageFormat = sc_fmt; ci.imageColorSpace = pick.colorSpace;
     ci.imageExtent = sc_ext; ci.imageArrayLayers = 1;
