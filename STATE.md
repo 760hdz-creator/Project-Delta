@@ -188,4 +188,6 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   RC_INPUT=<New Game keys>,130:LUP:4,140:RT:1,150:LLEFT:3,160:LUP:6,175:A:0.6,190:RT:2,200:LUP:8,215:LRIGHT:3,
   225:LUP:8,330:A:0.6,345:A:0.6,360:A:0.6,375:A:0.6,400:LUP:6,420:A:0.6,440:LUP:8,460:A:0.6,480:LUP:8,500:A:0.6
   (the player ends up facing a rock wall; real navigation needs a smarter script).
-- Done: class 19 no-op (9955130, not yet run in game). Next: THUG leftovers cleanup, delta.rc icon, remotes (waiting on user).
+- Done: class 19 no-op (9955130, not yet run in game).
+- Icon (2026-12-07): the user's commando helmet art -> runtime/res/app.ico (7 sizes) + icon.png (1024), runtime/delta.rc.
+- Next: THUG leftovers cleanup, remotes (waiting on user).

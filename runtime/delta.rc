@@ -1,0 +1,2 @@
+// icon of delta.exe and its window (tools/build.py compiles it with llvm-mingw windres)
+1 ICON "res/app.ico"
