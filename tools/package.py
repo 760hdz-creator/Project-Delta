@@ -27,7 +27,7 @@ GCDB_URL = f"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/{GCDB
 CAPSTONE_VER = "5.0.7"   # the dev lift's version: a different decoder could change the lifted code
 SHIP = ["VERSION", "recomp/lift.py", "recomp/hle.txt", "recomp/hooks.txt", "recomp/seeds_extra.txt",
         "recomp/include/*", "runtime/src/*", "runtime/delta.rc", "runtime/res/app.ico", "third_party/vulkan/*",
-        "tools/rc_build.py", "tools/build.py", "tools/bootstrap.py", "tools/extract_xiso.py", "tools/xbedis.py"]
+        "tools/rc_build.py", "tools/texpack.py", "tools/build.py", "tools/bootstrap.py", "tools/extract_xiso.py", "tools/xbedis.py"]
 SKIP = ["runtime/src/linux/*"]   # Windows kit only
 FORBIDDEN = ["*.xbe", "*.iso", "*.rar", "*.bik", "*.xbx", "*.pdb", "game/*", "assets/*", "extracted/*", "out/*",
              "*/lifted/*", "lifted/*", "toolchain/*", "build/*", "*.o", "*.exe.new"]

@@ -14,6 +14,6 @@ int hdtex_result(uint64_t key);                             /* -3 not submitted,
 /* the same, decoding on the worker: raw = level 0 bytes (owned by the worker after the call); dec fills rgba (and
  * idx for palettized textures) */
 typedef void (*HdDecode)(const uint8_t *raw, int kind, int bpp, int w, int h, const uint32_t *pal, uint32_t *rgba, uint8_t *idx);
-void hdtex_submit_raw(uint64_t key, uint8_t *raw, int kind, int bpp, int i8, int w, int h, const uint32_t *pal,
-                      uint32_t pal_len, HdDecode dec);
+void hdtex_submit_raw(uint64_t key, uint8_t *raw, size_t raw_len, int kind, int bpp, int i8, int w, int h,
+                      const uint32_t *pal, uint32_t pal_len, HdDecode dec);
 int hdtex_file(int pack, uint8_t **buf, size_t *len);       /* 1 = file handed over (caller frees), 0 = later */

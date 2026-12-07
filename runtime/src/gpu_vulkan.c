@@ -983,7 +983,7 @@ static int hd_match(const TexEntry *e, TexFmt f, uint64_t hsh) {
     memcpy(raw, g_mem + (e->addr & 0x03FFFFFF), n);
     uint32_t pal[256] = {0};
     if (i8) for (uint32_t k = 0; k < e->pal_len && k < 256; k++) pal[k] = RD32(e->pal_addr + k * 4);
-    hdtex_submit_raw(hsh, raw, f.kind, f.bpp, i8, w, h, i8 ? pal : NULL, i8 ? e->pal_len : 0, hd_decode);
+    hdtex_submit_raw(hsh, raw, n, f.kind, f.bpp, i8, w, h, i8 ? pal : NULL, i8 ? e->pal_len : 0, hd_decode);
     return HD_WAIT;
 }
 

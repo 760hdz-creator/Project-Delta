@@ -1,4 +1,9 @@
-/* HD texture packs (PCSX2 replacement format, made for the PS2 version): RC_HDTEX=<folder> (scanned recursively, used
+/* Texture packs: RC_HDTEX=<folder>.
+ * Exact mode (Project Delta, tools/texpack.py): the folder has index.txt, one line per texture:
+ *   <crc32 of the Xbox level-0 bytes, hex> <width> <height> <dds file, relative to the folder>
+ * The worker takes the CRC32 of each new guest texture's level 0 (the bytes as the GPU reads them) and shows the
+ * listed .dds instead when CRC and size match. No picture matching then.
+ * Picture mode, from Project Underground (PCSX2 replacement format, made for the PS2 version): RC_HDTEX=<folder> (scanned recursively, used
  * in place). The pack's file names are PS2 GS hashes, which cannot be rebuilt from the Xbox data (the Xbox textures
  * are DXT, the PS2 ones palettized), so textures are matched by picture instead:
  *   - every .dds in the pack contributes a thumbnail: its mip level whose larger side is 16 px (colour only);
@@ -152,8 +157,72 @@ static void scan(const char *dir, int depth) {
 /* Only the worker thread scans and matches (see the async part at the end); state: -1 not started, 0 off,
  * 1 on (the worker may still be scanning: the pack is used once the scan is done). */
 static volatile int scanned;
+typedef struct { uint32_t crc; int w, h, pack; } IxEnt;
+static IxEnt *ix;
+static int nix, index_mode;
+static int ix_cmp(const void *a, const void *b) {
+    const IxEnt *x = a, *y = b;
+    return x->crc < y->crc ? -1 : x->crc > y->crc;
+}
+static uint32_t crc_tab[256];
+static uint32_t crc32_of(const uint8_t *p, size_t n) {
+    if (!crc_tab[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            crc_tab[i] = c;
+        }
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) c = crc_tab[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+/* index.txt: the exact mode (header comment). Returns 0 when the folder has none. */
+static int load_index(const char *dir) {
+    char path[1024], line[1200];
+    snprintf(path, sizeof path, "%s/index.txt", dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int cap = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned crc;
+        int w, h, at = 0;
+        if (line[0] == '#' || sscanf(line, "%x %d %d %n", &crc, &w, &h, &at) < 3 || !at) continue;
+        char *rel = line + at;
+        rel[strcspn(rel, "\r\n")] = 0;
+        snprintf(path, sizeof path, "%s/%s", dir, rel);
+        int before = npacks;
+        add_file(path);
+        if (npacks == before) continue;
+        if (nix == cap) { cap = cap ? cap * 2 : 512; ix = realloc(ix, sizeof *ix * cap); }
+        ix[nix++] = (IxEnt){crc, w, h, npacks - 1};
+    }
+    fclose(f);
+    qsort(ix, nix, sizeof *ix, ix_cmp);
+    return 1;
+}
+static int index_find(const uint8_t *raw, size_t n, int w, int h) {
+    uint32_t c = crc32_of(raw, n);
+    int lo = 0, hi = nix - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        if (ix[m].crc < c) lo = m + 1;
+        else if (ix[m].crc > c) hi = m - 1;
+        else {
+            while (m > 0 && ix[m - 1].crc == c) m--;
+            for (; m < nix && ix[m].crc == c; m++)
+                if (ix[m].w == w && ix[m].h == h) return ix[m].pack;
+            return -1;
+        }
+    }
+    return -1;
+}
 static void scan_pack(void) {
     const char *e = getenv("RC_HDTEX");
+    if ((index_mode = load_index(e))) {
+        LOG("[hdtex] %d textures in %s (index.txt: exact matches)\n", nix, e);
+        scanned = 1;
+        return;
+    }
     scan(e, 0);
     LOG("[hdtex] %d textures in %s\n", npacks, e);
     scanned = 1;
@@ -384,7 +453,7 @@ static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
 
 typedef struct Job {
     uint64_t key; int w, h, file; uint32_t *rgba; uint8_t *idx; uint32_t pal[256], pal_len; struct Job *next;
-    uint8_t *raw; int kind, bpp, i8; HdDecode dec;   /* raw: decode on the worker first */
+    uint8_t *raw; size_t raw_len; int kind, bpp, i8; HdDecode dec;   /* raw: decode on the worker first */
 } Job;
 static Job *q_head, *q_tail;   /* file >= 0: read pack file `file`; else match */
 #define RES_BITS 16
@@ -437,6 +506,19 @@ static void *worker(void *unused) {
             UNLOCK();
             free(b);
         } else {
+            if (j->raw && index_mode) {   /* exact mode: the CRC of the bytes, no decode */
+                int p = index_find(j->raw, j->raw_len, j->w, j->h);
+                if (getenv("RC_HDTEXLOG")) LOG("[hdtex] guest %08x %dx%d kind %d len %u\n", crc32_of(j->raw, j->raw_len), j->w, j->h, j->kind, (unsigned)j->raw_len);
+                free(j->raw); j->raw = NULL;
+                static int hits;
+                if (p >= 0 && hits++ < 400) LOG("[hdtex] %dx%d -> %s\n", j->w, j->h, packs[p].path);
+                LOCK();
+                Res *r = res_slot(j->key, 0);
+                if (r) { r->pack = p; r->state = 2; }
+                UNLOCK();
+                free(j);
+                continue;
+            }
             if (j->raw) {   /* decode the guest texture here, off the render thread */
                 j->rgba = malloc((size_t)j->w * j->h * 4);
                 j->idx = j->i8 ? malloc((size_t)j->w * j->h) : NULL;
@@ -514,8 +596,8 @@ int hdtex_file(int pack, uint8_t **buf, size_t *len) {
     push(j);
     return 0;
 }
-void hdtex_submit_raw(uint64_t key, uint8_t *raw, int kind, int bpp, int i8, int w, int h, const uint32_t *pal,
-                      uint32_t pal_len, HdDecode dec) {
+void hdtex_submit_raw(uint64_t key, uint8_t *raw, size_t raw_len, int kind, int bpp, int i8, int w, int h,
+                      const uint32_t *pal, uint32_t pal_len, HdDecode dec) {
     LOCK();
     Res *r = res_slot(key, 1);
     int dup = !r || r->state;
@@ -523,7 +605,7 @@ void hdtex_submit_raw(uint64_t key, uint8_t *raw, int kind, int bpp, int i8, int
     UNLOCK();
     if (dup) { free(raw); return; }
     Job *j = calloc(1, sizeof *j);
-    j->key = key; j->w = w; j->h = h; j->file = -1; j->raw = raw; j->kind = kind; j->bpp = bpp; j->i8 = i8; j->dec = dec;
+    j->key = key; j->w = w; j->h = h; j->file = -1; j->raw = raw; j->raw_len = raw_len; j->kind = kind; j->bpp = bpp; j->i8 = i8; j->dec = dec;
     j->pal_len = pal_len;
     if (pal) memcpy(j->pal, pal, (pal_len < 256 ? pal_len : 256) * 4);
     push(j);
