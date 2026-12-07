@@ -190,4 +190,6 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   (the player ends up facing a rock wall; real navigation needs a smarter script).
 - Done: class 19 no-op (9955130, not yet run in game).
 - Icon (2026-12-07): the user's commando helmet art -> runtime/res/app.ico (7 sizes) + icon.png (1024), runtime/delta.rc.
-- Next: THUG leftovers cleanup, remotes (waiting on user).
+- THUG leftovers removed (2026-12-07): menu cheats + draw distance, hle.c level/LOD/stream/avsync hooks. Pause menu
+  checked (RC_INPUT ...,40:MENU + RC_MENUSHOT=1). hdtex.c kept (dormant, RC_HDTEX; maybe for the reskin pack).
+- Next: remotes (waiting on user), README, play further into Geo_01a.
