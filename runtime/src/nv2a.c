@@ -410,7 +410,8 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
     if (st_period) stats_method(method, data);
     g_kreg[method >> 2] = data;
     if (method >= 0x1500 && method < 0x1B00 && method != 0x17FC && method != 0x1800 && method != 0x1808 &&
-        method != 0x1810 && method != 0x1818 && (method < 0x1720 || method >= 0x17A0))
+        method != 0x1810 && method != 0x1818 && (method < 0x1720 || method >= 0x17A0) &&
+        (method < 0x17C8 || method > 0x17D0))
         inline_attr(method, data);
     if (method >= 0x0B00 && method < 0x0B80) {                          /* SET_TRANSFORM_PROGRAM[32] */
         if (vp_load < VP_SLOTS * 4) { ((uint32_t *)g_vp_prog)[vp_load++] = data; g_vp_serial++; }
@@ -443,6 +444,16 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
         kinl[kinl_n++] = data;
         break;
     case 0x1D94: gpu_clear(data); break;                                /* CLEAR_SURFACE */
+    case 0x17D0: {                                                      /* GET_REPORT (as xemu) */
+        /* zpass pixel count report at DMA_REPORT + offset: {u64 timestamp, u32 count, u32 status = 0 (done)}. D3D
+         * visibility tests poll the status (GetVisibilityTestResult 0x396F40, -1 = pending): the game spun on it.
+         * No occlusion counting: report a full-screen count (visible). */
+        uint32_t a = (nv2a_dma_base(g_kreg[0x1A8 >> 2]) + (data & 0xFFFFFF)) & 0x03FFFFFF;
+        WR32(a, 0x44556677); WR32(a + 4, 0x00112233);
+        WR32(a + 8, 640 * 480);
+        WR32(a + 12, 0);
+        break;
+    }
     case 0x012C:                                                        /* FLIP_INCREMENT_WRITE */
         /* XDK Swap: 1D8C (scratch) holds the surface offset just completed */
         gpu_flip((nv2a_dma_base(KREG(K_DMA_COLOR)) + KREG(K_ZSTENCIL_CLEAR)) & 0x03FFFFFF);

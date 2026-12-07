@@ -1,5 +1,6 @@
 /* Project Delta runtime entry: map memory, load default.xbe, start the entry thread. */
 #include <windows.h>
+#include <mmsystem.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include "rt.h"
@@ -209,6 +210,32 @@ static DWORD WINAPI hwwatch_set(void *p) {
     return 0;
 }
 
+/* RC_PROF=<start s>: sample the main thread every ~1 ms for 10 s; writes "rip caller caller2" (RVAs) per sample to
+ * out/prof.txt (debug: aggregate with llvm-nm symbols). */
+static DWORD WINAPI profiler(void *p) {
+    Sleep((DWORD)(uintptr_t)p * 1000);
+    FILE *f = fopen("out/prof.txt", "w");
+    if (!f) return 0;
+    timeBeginPeriod(1);
+    uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+    for (int n = 0; n < 10000; n++) {
+        Sleep(1);
+        if (SuspendThread(g_main_thread) == (DWORD)-1) break;
+        CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
+        GetThreadContext(g_main_thread, &ctx);
+        uintptr_t got[2] = {0, 0};
+        uintptr_t *sp = (uintptr_t *)ctx.Rsp;
+        for (int i = 0, k = 0; i < 64 && k < 2; i++)
+            if (sp[i] > base && sp[i] < base + 0x2000000) got[k++] = sp[i] - base;
+        ResumeThread(g_main_thread);
+        fprintf(f, "%llX %llX %llX\n", (unsigned long long)(ctx.Rip - base), (unsigned long long)got[0],
+                (unsigned long long)got[1]);
+    }
+    fclose(f);
+    LOG("[prof] done: out/prof.txt\n");
+    return 0;
+}
+
 static DWORD WINAPI watchdog(void *p) {
     DWORD secs = (DWORD)(uintptr_t)p;
     for (int sample = 0; sample < 60; sample++) {   /* 60 samples, 50 ms apart */
@@ -393,6 +420,7 @@ int main(int argc, char **argv) {
     g_missed = fopen("out/missed_targets.txt", "a");
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main_thread, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
+    if (getenv("RC_PROF")) CreateThread(NULL, 0, profiler, (void *)(uintptr_t)atoi(getenv("RC_PROF")), 0, NULL);
     if (getenv("RC_WATCHDOG")) CreateThread(NULL, 0, watchdog, (void *)(uintptr_t)atoi(getenv("RC_WATCHDOG")), 0, NULL);
 #endif
     mem_init();

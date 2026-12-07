@@ -252,7 +252,11 @@ K(165, MmAllocateContiguousMemory) {
 K(166, MmAllocateContiguousMemoryEx) {
     /* (NumberOfBytes, LowestAcceptable, HighestAcceptable, Alignment, ProtectionType) */
     uint32_t align = ARG(3) < 0x1000 ? 0x1000 : ARG(3);
-    uint32_t a = mem_alloc(ARG(0), align);
+    /* the range matters: D3D visibility-test pages ask for < 16 MB (GET_REPORT's offset has 24 bits) */
+    extern uint32_t mem_alloc_range(uint32_t size, uint32_t align, uint32_t lo, uint32_t hi);
+    uint32_t a = ARG(2) >= RAM_SIZE - 1 && !ARG(1) ? mem_alloc(ARG(0), align)
+                 : mem_alloc_range(ARG(0), align, ARG(1) & (RAM_SIZE - 1), ARG(2) >= RAM_SIZE ? RAM_SIZE - 1 : ARG(2));
+    if (!a) LOG("[mem] MmAllocateContiguousMemoryEx(%08X, %08X, %08X, %08X) failed\n", ARG(0), ARG(1), ARG(2), ARG(3));
     return a ? a | RAM_ALIAS : 0;
 }
 K(171, MmFreeContiguousMemory) { mem_free(ARG(0)); return 0; }

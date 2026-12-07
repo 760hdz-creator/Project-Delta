@@ -7,6 +7,8 @@
 #include <string.h>
 #include "rt.h"
 
+volatile double g_input_t0;   /* RC_INPUTSYNC: input script time zero */
+
 /* stdcall return: pop return address + nargs, set eax */
 static void ret_std(X86Context *c, int nargs, uint32_t eax) {
     c->eax = eax;
@@ -134,7 +136,13 @@ static void fill_state(uint32_t dst, int port) {
             if (nev) LOG("[input] pad %d: %d scripted events\n", port, nev);
             nevs[port] = nev;
         }
-        double now = sched_now_100ns() / 1e7;
+        /* RC_INPUTSYNC=<text>: script times count from the first file open whose path contains it (fs.c), e.g.
+         * Menu_BG.xmv = the title screen; menu load times vary from run to run */
+        extern volatile double g_input_t0;
+        static int sync = -1;
+        if (sync < 0) sync = getenv("RC_INPUTSYNC") != NULL;
+        double now = sched_now_100ns() / 1e7 - g_input_t0;
+        if (sync && g_input_t0 == 0) now = -1;
         for (int i = 0; i < nevs[port]; i++) {
             if (now < evs[port][i].t || now >= evs[port][i].t + evs[port][i].d) continue;
             int k = evs[port][i].btn;

@@ -122,16 +122,21 @@ typedef struct { uint32_t va, size; } Block;
 static Block *blocks;   /* sorted by va, allocated blocks only */
 static int nblocks, capblocks;
 
-uint32_t mem_alloc(uint32_t size, uint32_t align) {
+/* first fit in [lo, hi] (physical: MmAllocateContiguousMemoryEx's acceptable range) */
+uint32_t mem_alloc_range(uint32_t size, uint32_t align, uint32_t lo, uint32_t hi) {
     if (!size) size = 1;
     if (align < 16) align = 16;
     size = (size + 15) & ~15u;
-    uint32_t cur = HEAP_BASE;
+    uint32_t cur = lo > HEAP_BASE ? lo : HEAP_BASE;
+    uint64_t end = (uint64_t)hi + 1 < HEAP_END ? (uint64_t)hi + 1 : HEAP_END;
     int i = 0;
+    while (i < nblocks && blocks[i].va + blocks[i].size <= cur) i++;
+    if (i > 0 && blocks[i - 1].va + blocks[i - 1].size > cur) cur = blocks[i - 1].va + blocks[i - 1].size;
     for (;; i++) {
         uint32_t start = (cur + align - 1) & ~(align - 1);
         uint32_t limit = i < nblocks ? blocks[i].va : HEAP_END;
-        if (start + size <= limit && start + size > start) {
+        if (start + size > end || start + size < start) return 0;
+        if (start + size <= limit) {
             if (nblocks == capblocks) {
                 capblocks = capblocks ? capblocks * 2 : 256;
                 blocks = realloc(blocks, capblocks * sizeof(Block));
@@ -144,8 +149,15 @@ uint32_t mem_alloc(uint32_t size, uint32_t align) {
             return start;
         }
         if (i >= nblocks) return 0;
-        cur = blocks[i].va + blocks[i].size;
+        if (blocks[i].va + blocks[i].size > cur) cur = blocks[i].va + blocks[i].size;
     }
+}
+
+/* Unrestricted allocations go above 16 MB first, as the Xbox kernel keeps low memory free: D3D asks for pages below
+ * 16 MB (visibility tests: GET_REPORT's offset has 24 bits) and retried forever once first fit had used it up. */
+uint32_t mem_alloc(uint32_t size, uint32_t align) {
+    uint32_t a = mem_alloc_range(size, align, 0x01000000u, 0xFFFFFFFFu);
+    return a ? a : mem_alloc_range(size, align, 0, 0xFFFFFFFFu);
 }
 
 static int find_block(uint32_t va) {

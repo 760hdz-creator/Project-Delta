@@ -213,6 +213,23 @@ static uint32_t open_common(uint32_t handle_out, uint32_t oa, uint32_t io, uint3
     WR32(handle_out, handle_new(H_FILE, 0, f));
     iosb(io, STATUS_SUCCESS, exists && !created ? 1 : 2); /* FILE_OPENED / FILE_CREATED */
     LOG("[fs] open %s -> %s%s\n", gpath, host, is_dir ? " (dir)" : "");
+    {   /* RC_INPUTSYNC (hle.c): start the input script clock */
+        extern volatile double g_input_t0;
+        /* RC_INPUTSYNC=<text>[#n]: the n-th matching open (default 1st) */
+        static char sy[128];
+        static int want = -1, seen;
+        if (want < 0) {
+            const char *e = getenv("RC_INPUTSYNC");
+            snprintf(sy, sizeof sy, "%s", e ? e : "");
+            char *h = strchr(sy, '#');
+            want = h ? atoi(h + 1) : 1;
+            if (h) *h = 0;
+        }
+        if (sy[0] && g_input_t0 == 0 && strstr(gpath, sy) && ++seen >= want) {
+            g_input_t0 = sched_now_100ns() / 1e7;
+            LOG("[input] sync on %s at %.1f s\n", gpath, g_input_t0);
+        }
+    }
     script_file_event(gpath);
     return STATUS_SUCCESS;
 }

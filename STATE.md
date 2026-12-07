@@ -134,3 +134,21 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   front buffers and presents the one drawn last. RC_FLIPLOG=1 logs flips and targets. RC_SHOTOUT=1 saves the
   window image. The Kamino intro now renders (pod view, Kaminoans, helmet HUD boot-up).
 - Next: play into gameplay (input after the intro), per-frame draw cost, unsupported texture formats 0x27/0x28.
+
+## Gameplay at 60 fps (2026-12-07 ~10:30 AM)
+- Kamino Prologue gameplay renders (hangar, squad, HUD). New Game script (deterministic):
+  RC_INPUT=10:START:0.6,20:START:0.6,30:DOWN:0.6,33:A:0.6,42:A:0.6,48:A:0.6,54:A:0.6,60:A:0.6,66:A:0.6
+  (START at 10 s skips the LucasArts logo; with no pad at all the logo never ends: game behavior). PRO.ctm ~70 s.
+  RC_INPUTSYNC=<text>[#n] (script clock from the n-th matching file open) exists but Menu_BG opens are no marker.
+- Visibility tests: NV097 GET_REPORT is 0x17D0 (0x17C8 CLEAR_REPORT_VALUE, 0x17CC ZPASS_PIXEL_COUNT_ENABLE).
+  nv2a.c writes {timestamp, count = 640*480 (visible), status 0} at DMA_REPORT + (data & 0xFFFFFF). The game polled
+  GetVisibilityTestResult (0x396F40) through 0x16FC54 / 0x25B4ED: ~30% CPU while reports never completed.
+- D3D allocates the report pages with HighestAcceptable 0xFFFFFF (24-bit offset). MmAllocateContiguousMemoryEx
+  now honors the range (memory.c mem_alloc_range), and unrestricted allocations go above 16 MB first (the kernel
+  keeps low memory free): otherwise low memory filled up and D3D retried forever (3 fps, 14k failed allocs).
+- Result: busy 7 ms per frame in the hangar (was 20 ms), 60 fps.
+- RC_PROF=<s>: samples the main thread ~1 ms for 10 s into out/prof.txt (rip + 2 callers); aggregate with
+  llvm-nm symbols ("C:/Program Files/LLVM/bin/llvm-nm.exe"). A top symbol of local__initenv = host OS (idle).
+- Known: one load frame overflows the per-frame rings (draws dropped once; VTX_RING now 256 MB); 300+ DSOUND
+  streams created during the level load; unsupported texture formats 0x27/0x28; "NtSetInformationFile class 19".
+- Next: play further (move/shoot via RC_INPUT LUP etc.), check the unsupported formats, stream count.
