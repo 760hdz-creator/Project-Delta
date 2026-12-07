@@ -234,4 +234,4 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Re-check with the fixed build: DM_Canyon loaded 4/4 runs (the freeze is rare); subset re-sweep GEO_03C, GEO_05B,
   RAS_02B, RAS_04A, YYY_01B, YYY_04B, YYY_35A, CTF_Hangar all clean. Geonosis sky haze matches the reference (the YouTube
   capture is a little more saturated). The game's own bloom chain (128x128 .. 45x30 targets, fullscreen composite) runs.
-- RC_INPUT right stick: RUP/RDOWN/RLEFT/RRIGHT (physical stick; RDOWN looks up with the default inversion).
+- RC_INPUT right stick: RUP/RDOWN/RLEFT/RRIGHT (physical stick). Camera default is no flip now (RC_INVERTX/Y=1 invert).

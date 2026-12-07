@@ -51,6 +51,8 @@ extern volatile int g_invert_x, g_invert_y, g_hd_hidden, g_fps;
 extern int hdtex_enabled(void);
 extern volatile int g_fxaa, g_ao;
 extern volatile float g_aniso;
+extern volatile float g_brightness;
+float gpu_brightness(void);
 int gpu_has_aniso(void);
 extern volatile int g_scale_req;
 int gpu_scale(void);
@@ -125,18 +127,18 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_INVX, IT_INVY, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO, IT_HD, IT_QUIT, IT_COUNT };
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_BRIGHT, IT_INVX, IT_INVY, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO, IT_HD, IT_QUIT, IT_COUNT };
 static int sel, quit_armed;
 
 static int on_x(void) {
     if (g_invert_x >= 0) return g_invert_x;
     const char *e = getenv("RC_INVERTX");
-    return !(e && *e == '0');   /* flipped by default; RC_INVERTX=0 = original direction */
+    return e && *e == '1';   /* RC_INVERTX=1: inverted */
 }
 static int on_y(void) {
     if (g_invert_y >= 0) return g_invert_y;
     const char *e = getenv("RC_INVERTY");
-    return !(e && *e == '0');   /* flipped by default; RC_INVERTY=0 = original direction */
+    return e && *e == '1';   /* RC_INVERTY=1: inverted */
 }
 static int item_shown(int i) {
 #ifdef __ANDROID__
@@ -152,8 +154,9 @@ static const char *item_label(int i, char *buf, size_t n) {
     case IT_RESUME: return "Resume";
     case IT_FULLSCREEN: snprintf(buf, n, "Fullscreen         < %s >", plat_fullscreen_get() ? "On " : "Off"); return buf;
     case IT_FPS: snprintf(buf, n, "Frame rate         < %d >", g_fps == 30 ? 30 : 60); return buf;
-    case IT_INVX: snprintf(buf, n, "Camera left/right  < %s >", on_x() ? "PC  " : "Xbox"); return buf;
-    case IT_INVY: snprintf(buf, n, "Camera up/down     < %s >", on_y() ? "PC  " : "Xbox"); return buf;
+    case IT_BRIGHT: snprintf(buf, n, "Brightness         < %d%% >", (int)(gpu_brightness() * 100 + 0.5f)); return buf;
+    case IT_INVX: snprintf(buf, n, "Camera left/right  < %s >", on_x() ? "Inverted" : "Normal  "); return buf;
+    case IT_INVY: snprintf(buf, n, "Camera up/down     < %s >", on_y() ? "Inverted" : "Normal  "); return buf;
     case IT_SCALE: snprintf(buf, n, "Supersampling      < %dx >", gpu_scale()); return buf;
     case IT_FXAA: snprintf(buf, n, "Anti-aliasing      < %s >", g_fxaa ? "On " : "Off"); return buf;
     case IT_AO: snprintf(buf, n, "Ambient occlusion  < %s >", g_ao ? "On " : "Off"); return buf;
@@ -182,8 +185,18 @@ static int item_change(int i, int dir) {
         g_fps = g_fps == 30 ? 60 : 30;
         ini_set("RC_FPS", g_fps == 30 ? "30" : "");
         break;
-    case IT_INVX: g_invert_x = !on_x(); ini_set("RC_INVERTX", g_invert_x ? "" : "0"); break;
-    case IT_INVY: g_invert_y = !on_y(); ini_set("RC_INVERTY", g_invert_y ? "" : "0"); break;
+    case IT_BRIGHT: {   /* 50..150 % in steps of 10 (default 100) */
+        int b = (int)(gpu_brightness() * 100 + 0.5f) + (dir < 0 ? -10 : 10);
+        if (b > 150) b = 50;
+        if (b < 50) b = 150;
+        g_brightness = b / 100.f;
+        char val[8];
+        snprintf(val, sizeof val, "%.2f", b / 100.0);
+        ini_set("RC_BRIGHTNESS", b == 100 ? "" : val);
+        break;
+    }
+    case IT_INVX: g_invert_x = !on_x(); ini_set("RC_INVERTX", g_invert_x ? "1" : ""); break;
+    case IT_INVY: g_invert_y = !on_y(); ini_set("RC_INVERTY", g_invert_y ? "1" : ""); break;
     case IT_SCALE: {   /* 1..6, 8 (default 2); shown once the menu closes */
         int v = gpu_scale(), steps[] = {1, 2, 3, 4, 5, 6, 8}, k = 0;
         while (k < 6 && steps[k] < v) k++;

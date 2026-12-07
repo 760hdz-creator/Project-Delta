@@ -150,7 +150,8 @@ static DWORD WINAPI window_thread(LPVOID ev) {
     RegisterClassW(&wc);
     const char *me = getenv("RC_MONITOR");
     int dev_run = GetConsoleWindow() != NULL || (me && *me);   /* RC_MONITOR set = a test run: no focus steal */
-    MonPick mp = {me && *me ? atoi(me) : (dev_run ? -1 : -2), 0, {0}, 0};
+    const char *pd = getenv("RC_DISPLAY");   /* the player's monitor (launcher), by EnumDisplayMonitors index */
+    MonPick mp = {me && *me ? atoi(me) : pd && *pd ? atoi(pd) : (dev_run ? -1 : -2), 0, {0}, 0};
     if (mp.want != -2) EnumDisplayMonitors(NULL, NULL, mon_enum, (LPARAM)&mp);
     POINT origin = {0, 0};
     HMONITOR hm = mp.found ? MonitorFromRect(&mp.pick, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
@@ -2780,6 +2781,11 @@ static Img *downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *cw, 
  * DAC palette D3D SetGammaRamp writes; RC's Brightness option). Identity ramps cost nothing. RC_GAMMA=0 turns it off. */
 extern uint8_t g_gamma[768];
 extern volatile uint32_t g_gamma_gen;
+volatile float g_brightness = -1;   /* RC_BRIGHTNESS (read once), the F1 menu changes it */
+float gpu_brightness(void) {
+    if (g_brightness < 0) { const char *e = getenv("RC_BRIGHTNESS"); float v = e ? (float)atof(e) : 1.f; g_brightness = v < 0.3f || v > 3.f ? 1.f : v; }
+    return g_brightness;
+}
 static Img gm_img, gm_lut;
 static int gm_w, gm_h, gm_failed;
 static uint32_t gm_gen;
@@ -2787,7 +2793,9 @@ static VkPipeline gm_pipe;
 static Img *gamma_pass(VkCommandBuffer cb, Frame *f, Img *src, int w, int h) {
     static int off = -1;
     if (off < 0) { const char *e = getenv("RC_GAMMA"); off = e && *e == '0'; }
-    if (off || gm_failed || !g_gamma_gen) return src;
+    /* RC_BRIGHTNESS=<0.5..1.5> (launcher, F1 menu): a display gamma on top of the game's ramp (1 = as the Xbox showed it) */
+    float bright = gpu_brightness();
+    if (off || gm_failed || (!g_gamma_gen && bright == 1.f)) return src;
     end_rendering();
     if (!fx_pl && !fx_init()) { gm_failed = 1; return src; }
     if (!gm_pipe) {
@@ -2808,12 +2816,20 @@ static Img *gamma_pass(VkCommandBuffer cb, Frame *f, Img *src, int w, int h) {
         }
         gm_w = w; gm_h = h;
     }
-    uint32_t gen = g_gamma_gen;
-    if (gen != gm_gen) {
+    static float gm_bright = -1;
+    uint32_t gen = g_gamma_gen + 1;   /* never 0: a brightness-only LUT uploads too */
+    if (gen != gm_gen || bright != gm_bright) {
+        gm_bright = bright;
         VkDeviceSize o;
         uint8_t *p = ring_alloc(&f->stage, 1024, 16, &o);
         if (!p) return src;
-        for (int i = 0; i < 256; i++) { p[i * 4] = g_gamma[i * 3]; p[i * 4 + 1] = g_gamma[i * 3 + 1]; p[i * 4 + 2] = g_gamma[i * 3 + 2]; p[i * 4 + 3] = 255; }
+        for (int i = 0; i < 256; i++)
+            for (int ch = 0; ch < 3; ch++) {
+                float v = g_gamma[i * 3 + ch] / 255.f;
+                if (bright != 1.f) v = powf(v, 1.f / bright);
+                p[i * 4 + ch] = (uint8_t)(v * 255.f + 0.5f);
+            }
+        for (int i = 0; i < 256; i++) p[i * 4 + 3] = 255;
         barrier(cb, &gm_lut, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkBufferImageCopy rg = {o, 256, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {256, 1, 1}};
         vkCmdCopyBufferToImage(cb, f->stage.buf, gm_lut.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);

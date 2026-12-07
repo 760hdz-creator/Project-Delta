@@ -998,8 +998,8 @@ void ControlsTab(ImVec2 a, ImVec2 b)
     float y = a.y + S(52);
     ImGui::SetCursorScreenPos(V(a.x + S(14), y));
     SwitchCard("Camera", colW, 2, [](float w) {
-        IniSwitch("c_y", "Invert look up / down", "RC_INVERTY", "0", false, w);
-        IniSwitch("c_x", "Invert look left / right", "RC_INVERTX", "0", false, w);
+        IniSwitch("c_y", "Invert look up / down", "RC_INVERTY", "1", false, w);
+        IniSwitch("c_x", "Invert look left / right", "RC_INVERTX", "1", false, w);
     });
     ImGui::SetCursorScreenPos(V(a.x + S(14) + colW + S(12), y));
     SwitchCard("Controllers", colW, 2, [](float w) {
