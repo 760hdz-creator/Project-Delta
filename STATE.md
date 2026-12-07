@@ -231,3 +231,7 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   RC_BUMPSCALE=0 disables the bump offset (debug); captures log "bumpN mat ...".
 - Cube map in a 2D stage (06670C2D on RAS_02D..03B) now samples face +X instead of white.
 - Not done: bloom/glow compared with the reference; the DM_Canyon intermittent load freeze.
+- Re-check with the fixed build: DM_Canyon loaded 4/4 runs (the freeze is rare); subset re-sweep GEO_03C, GEO_05B,
+  RAS_02B, RAS_04A, YYY_01B, YYY_04B, YYY_35A, CTF_Hangar all clean. Geonosis sky haze matches the reference (the YouTube
+  capture is a little more saturated). The game's own bloom chain (128x128 .. 45x30 targets, fullscreen composite) runs.
+- RC_INPUT right stick: RUP/RDOWN/RLEFT/RRIGHT (physical stick; RDOWN looks up with the default inversion).
