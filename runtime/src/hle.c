@@ -122,7 +122,7 @@ static void fill_state(uint32_t dst, int port) {
             int nev = 0;
             static const char *names[] = {"UP", "DOWN", "LEFT", "RIGHT", "START", "BACK", "LS", "RS",
                                           "A", "B", "X", "Y", "BLACK", "WHITE", "LT", "RT",
-                                          "LUP", "LDOWN", "LLEFT", "LRIGHT", "MENU"};
+                                          "LUP", "LDOWN", "LLEFT", "LRIGHT", "MENU", "RUP", "RDOWN", "RLEFT", "RRIGHT"};
             const char *e = getenv(port ? "RC_INPUT2" : "RC_INPUT");
             char buf[4096];
             snprintf(buf, sizeof buf, "%s", e ? e : "");
@@ -130,7 +130,7 @@ static void fill_state(uint32_t dst, int port) {
                 char name[16] = {0};
                 double t = 0, d = 0.15;
                 if (sscanf(tok, "%lf:%15[A-Z]:%lf", &t, name, &d) < 2) continue;
-                for (int k = 0; k < 21; k++)
+                for (int k = 0; k < 25; k++)
                     if (!strcmp(name, names[k])) { evs[port][nev].t = t; evs[port][nev].d = d; evs[port][nev].btn = k; nev++; break; }
             }
             if (nev) LOG("[input] pad %d: %d scripted events\n", port, nev);
@@ -152,6 +152,9 @@ static void fill_state(uint32_t dst, int port) {
             else if (k == 17) h.ly = -32767;
             else if (k == 18) h.lx = -32767;
             else if (k == 19) h.lx = 32767;
+            else if (k >= 21) {   /* right stick, as a physical pad (before the camera inversion below) */
+                if (k == 21) h.ry = 32767; else if (k == 22) h.ry = -32767; else if (k == 23) h.rx = -32767; else h.rx = 32767;
+            }
             else { extern volatile int g_menu_req; g_menu_req = 1; evs[port][i].t = -1e9; }   /* MENU: once */
         }
     }
