@@ -1481,7 +1481,7 @@ typedef struct {
 #define DRAW_HEAD offsetof(DrawUBO, prog)
 #define DRAW_UNLIT offsetof(DrawUBO, lamb)
 
-#define VTX_RING (96ull << 20)
+#define VTX_RING (256ull << 20)
 static uint32_t pool_serial;     /* descriptor pool resets */
 #define VTX_PAD (1ull << 20)     /* fixed vertex range of the shared descriptor sets */
 #define IDX_RING (16ull << 20)

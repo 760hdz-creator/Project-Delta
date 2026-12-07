@@ -117,7 +117,7 @@ typedef struct {
     uint64_t av_frames;          /* RC_AVSYNCLOG: source frames played since av_t0 */
     int av_starves;              /* RC_AVSYNCLOG: underruns since av_t0 (each one delays the rest of the sound) */
 } Stream;
-#define MAX_STREAMS 16
+#define MAX_STREAMS 64
 static Stream g_streams[MAX_STREAMS];
 static int g_nstreams;
 static uint32_t g_stream_vtbl;
@@ -809,6 +809,14 @@ int dsound_hle(X86Context *c, uint32_t va) {
         return 1;
     case 0x3289FB: /* HRESULT IDirectSound_SetEffectData(this, DWORD effect, DWORD offset, LPCVOID, DWORD, DWORD) */
         ret_std(c, 6, 0);
+        return 1;
+    /* XACT 3D positioning (CDirectSound3DCalculator): the mixer has no 3D voices (Set/Use3DVoiceData have no effect),
+     * so the calculated voice data is not needed. Outputs are left unchanged. */
+    case 0x329AAA: /* Calculate3D(listener, emitter) */
+        ret_std(c, 2, 0);
+        return 1;
+    case 0x328C7C: /* GetVoiceData(listener, emitter, ?, voice data out, flags out) */
+        ret_std(c, 5, 0);
         return 1;
     case 0x328A25: /* HRESULT IDirectSound_SetMixBinHeadroom(this, DWORD bin, DWORD headroom) */
     case 0x32A2F4: /* HRESULT IDirectSound_SetDopplerFactor(this, FLOAT, DWORD apply) */

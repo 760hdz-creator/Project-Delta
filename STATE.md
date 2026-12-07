@@ -115,3 +115,19 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - New Game earlier reached the Prologue load (PRO.ctm, GEO_*): then "[pb] runaway push buffer" (pusher loops 4M
   commands; nv2a.c now dumps the last 32 commands) and "per-frame buffers full: draws dropped". Next: that.
 - Profiles in out/hdd_bak/* are broken test leftovers (old random keys); safe to delete later.
+
+## Prologue runs (2026-12-07 ~7:30 AM)
+- Runaway push buffer fixed: XDK 5849 D3D uses NV097_NO_OPERATION with nonzero data as a software method. PGRAPH
+  traps it (ERROR interrupt, TRAPPED_ADDR 0x400704 = 0x100, TRAPPED_DATA 0x400708), the DPC (0x3A28A0 ->
+  0x3A2CB0 -> 0x3A2F00, op = data & 0x1F) runs it, then writes 0x400720 = 1 and the pusher resumes. Op 0xD patches
+  the return jump of a static push buffer (0x69DC50, written via the 0x80000000 mirror); running through the NOP
+  made the second run loop forever. nv2a.c stalls at the NOP; kernel_service_interrupts_now() runs the ISR + DPC at
+  once on the current guest thread (the driver busy-waits in RAM for push buffer space without yielding).
+- kernel.c: interrupts raised before their ISR is connected stay pending (level-triggered).
+- dsound.c: XACT 3D calc (0x329AAA Calculate3D, 0x328C7C GetVoiceData) stubbed (no 3D voices). MAX_STREAMS 64
+  (the Prologue creates hundreds of streams; check for a leak). gpu_vulkan.c VTX_RING 256 MB (96 MB overflowed).
+- New Game: RC_INPUT 30:START:0.6,46:DOWN:0.6,49:A:0.6,58:A:0.6,64:A:0.6,70:A:0.6,76:A:0.6,82:A:0.6 loads PRO.ctm;
+  the intro cinematic renders (commando silhouettes on gray) and runs 200 s with no fatal.
+- RC_HWWATCH now watches the address and its 0x80000000 / 0xF0000000 mirrors (DR0-2) and logs the pusher GET.
+- Next: check the intro shots against the real game (flat gray look: fog/textures?), play into gameplay, then
+  per-frame draw cost.

@@ -157,12 +157,15 @@ static LONG WINAPI crash_report(EXCEPTION_POINTERS *ep) {
  * catches still reaches crash_report through the unhandled filter. */
 static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *r = ep->ExceptionRecord;
-    if (r->ExceptionCode == EXCEPTION_SINGLE_STEP && (ep->ContextRecord->Dr6 & 1)) {   /* RC_HWWATCH hit */
+    if (r->ExceptionCode == EXCEPTION_SINGLE_STEP && (ep->ContextRecord->Dr6 & 7)) {   /* RC_HWWATCH hit */
         static volatile LONG n;
-        if (InterlockedIncrement(&n) <= 40) {
+        if (InterlockedIncrement(&n) <= 400) {
             uint32_t va = (uint32_t)strtoul(getenv("RC_HWWATCH"), NULL, 16);
-            LOG("[hwwatch] %08X = %08X at +%llX (t=%.2f s)\n", va, RD32(va),
-                (unsigned long long)(ep->ContextRecord->Rip - (uintptr_t)GetModuleHandleA(NULL)), sched_now_100ns() / 1e7);
+            extern uint32_t nv2a_pb_get(void);
+            LOG("[hwwatch] %08X (DR6 %llX) = %08X at +%llX (t=%.2f s, pusher get %08X)\n", va,
+                (unsigned long long)(ep->ContextRecord->Dr6 & 7), RD32(va),
+                (unsigned long long)(ep->ContextRecord->Rip - (uintptr_t)GetModuleHandleA(NULL)), sched_now_100ns() / 1e7,
+                nv2a_pb_get());
         }
         ep->ContextRecord->Dr6 = 0;
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -186,19 +189,23 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
 
 static HANDLE g_main_thread;
 
-/* RC_HWWATCH=<guest va>: hardware write watchpoint (DR0, 4 bytes) on the main thread; each write logs the host
- * address of the lifted code that did it (debug: find writers that use computed addresses). */
+/* RC_HWWATCH=<guest va>: hardware write watchpoints (DR0-2, 4 bytes) on the main thread for a RAM address and its
+ * 0x80000000 / 0xF0000000 mirrors; each write logs the host address of the lifted code that did it (debug: find
+ * writers that use computed addresses). */
 static DWORD WINAPI hwwatch_set(void *p) {
     (void)p;
-    uint32_t va = (uint32_t)strtoul(getenv("RC_HWWATCH"), NULL, 16);
+    uint32_t va = (uint32_t)strtoul(getenv("RC_HWWATCH"), NULL, 16) & 0x0FFFFFFCu;
     SuspendThread(g_main_thread);
     CONTEXT ctx = {.ContextFlags = CONTEXT_DEBUG_REGISTERS};
     GetThreadContext(g_main_thread, &ctx);
-    ctx.Dr0 = (DWORD64)(uintptr_t)(g_mem + (va & ~3u));
-    ctx.Dr7 = (ctx.Dr7 & ~0xF0003ull) | 1ull | (1ull << 16) | (3ull << 18);   /* L0, write, 4 bytes */
+    ctx.Dr0 = (DWORD64)(uintptr_t)(g_mem + va);
+    ctx.Dr1 = (DWORD64)(uintptr_t)(g_mem + (va | 0x80000000u));
+    ctx.Dr2 = (DWORD64)(uintptr_t)(g_mem + (va | 0xF0000000u));
+    /* L0-L2 enabled; each: write (01), 4 bytes (11) */
+    ctx.Dr7 = (ctx.Dr7 & ~0xFFF003Full) | 0x15ull | (0xDDDull << 16);
     SetThreadContext(g_main_thread, &ctx);
     ResumeThread(g_main_thread);
-    LOG("[hwwatch] watching %08X\n", va);
+    LOG("[hwwatch] watching %08X and mirrors\n", va);
     return 0;
 }
 

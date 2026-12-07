@@ -848,34 +848,51 @@ void kernel_poll(void) {
 }
 
 /* DPC thread: runs queued DeferredRoutine(Dpc, DeferredContext, Arg1, Arg2) */
+static void service_interrupts(X86Context *c) {
+    uint32_t unconnected = 0;   /* level-triggered: an interrupt raised before its ISR is connected stays pending */
+    while (irq_pending & ~unconnected) {
+        int level = __builtin_ctz(irq_pending & ~unconnected);
+        uint32_t i = irq_objects[level];
+        if (!i) { unconnected |= 1u << level; continue; }
+        irq_pending &= ~(1u << level);
+        uint32_t args[2] = {i, RD32(i + 4)};
+        if (g_log_kernel) LOG("[k] IRQ %d ISR %08X\n", level, RD32(i));
+        uint8_t old = irql;
+        irql = (uint8_t)RD32(i + 12);
+        guest_call(c, RD32(i), 2, args);
+        irql = old;
+    }
+    while (ndpcs) {
+        uint32_t d = dpc_queue[0];
+        memmove(&dpc_queue[0], &dpc_queue[1], (ndpcs - 1) * 4);
+        ndpcs--;
+        WR8(d + 2, 0);
+        uint32_t args[4] = {d, RD32(d + 16), RD32(d + 20), RD32(d + 24)};
+        if (g_log_kernel) LOG("[k] DPC %08X routine %08X\n", d, RD32(d + 12));
+        uint8_t old = irql;
+        irql = 2;
+        guest_call(c, RD32(d + 12), 4, args);
+        irql = old;
+    }
+}
+
 static void dpc_thread(X86Context *c) {
     for (;;) {
-        while (irq_pending) {
-            int level = __builtin_ctz(irq_pending);
-            irq_pending &= ~(1u << level);
-            uint32_t i = irq_objects[level];
-            if (!i) continue;
-            uint32_t args[2] = {i, RD32(i + 4)};
-            if (g_log_kernel) LOG("[k] IRQ %d ISR %08X\n", level, RD32(i));
-            uint8_t old = irql;
-            irql = (uint8_t)RD32(i + 12);
-            guest_call(c, RD32(i), 2, args);
-            irql = old;
-        }
-        while (ndpcs) {
-            uint32_t d = dpc_queue[0];
-            memmove(&dpc_queue[0], &dpc_queue[1], (ndpcs - 1) * 4);
-            ndpcs--;
-            WR8(d + 2, 0);
-            uint32_t args[4] = {d, RD32(d + 16), RD32(d + 20), RD32(d + 24)};
-            if (g_log_kernel) LOG("[k] DPC %08X routine %08X\n", d, RD32(d + 12));
-            uint8_t old = irql;
-            irql = 2;
-            guest_call(c, RD32(d + 12), 4, args);
-            irql = old;
-        }
+        service_interrupts(c);
         rc_sched_yield();
     }
+}
+
+/* Run pending ISRs and DPCs now, on the current guest thread (below its stack), as an interrupt would. For device
+ * events the guest busy-waits on in RAM without yielding (the NV2A software-method trap). Skipped at DPC level. */
+int kernel_service_interrupts_now(void) {
+    extern X86Context *sched_current_ctx(void);
+    X86Context *cur = sched_current_ctx();
+    if (!cur || irql >= 2) return 0;
+    X86Context tmp = *cur;
+    tmp.esp = (cur->esp - 0x800) & ~15u;
+    service_interrupts(&tmp);
+    return 1;
 }
 
 static void register_handlers(void) {

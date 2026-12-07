@@ -526,10 +526,19 @@ static uint32_t ov_frames;
 
 /* ---- PFIFO pusher: run the push buffer from GET to PUT ("infinitely fast" GPU) ---- */
 static uint32_t pb_get, pb_ret;
+uint32_t nv2a_pb_get(void) { return pb_get; }   /* debug (RC_HWWATCH) */
+
+/* NV097_NO_OPERATION with a nonzero argument traps: PGRAPH raises an ERROR interrupt with the method and data in
+ * TRAPPED_ADDR / TRAPPED_DATA_LOW and the pusher stalls until the driver's ISR re-enables FIFO access (0x400720).
+ * XDK 5849 D3D uses it as a software method (ISR 0x3A2CB0 -> 0x3A2F00): op 0xD patches the return jump of a
+ * static push buffer (RunPushBuffer). Running through it made the second run of a push buffer loop forever. */
+static int pb_trapped;
+static uint32_t pb_put_pending;
 
 static void pfifo_kick(uint32_t put) {
     if (pb_log < 0) { const char *e = getenv("RC_PBLOG"); pb_log = e && *e && *e != '0'; }
     put &= 0x03FFFFFC;
+    if (pb_trapped) { pb_put_pending = put; return; }
     uint32_t get = pb_get;
     static uint32_t hist[32][2];   /* last commands (address, word): dumped when the pusher runs away (debug) */
     for (int guard = 0; get != put; guard++) {
@@ -538,6 +547,14 @@ static void pfifo_kick(uint32_t put) {
             LOG("[pb] runaway push buffer at %08X (put %08X)\n", get, put);
             for (int i = 0; i < 32 && dumps < 2; i++)
                 LOG("[pb]   %08X: %08X\n", hist[(guard + i) & 31][0], hist[(guard + i) & 31][1]);
+            for (int i = 0; i < 32 && dumps < 1; i++) {   /* raw words around each jump in the loop */
+                uint32_t a = hist[(guard + i) & 31][0], w = hist[(guard + i) & 31][1];
+                if ((w & 3) != 1) continue;
+                for (uint32_t b = a - 0x30; b <= a + 4; b += 0x10)
+                    LOG("[pb]     %08X: %08X %08X %08X %08X\n", b, RD32(b), RD32(b + 4), RD32(b + 8), RD32(b + 12));
+                LOG("[pb]     -> %08X: %08X %08X %08X %08X\n", w & ~3u, RD32(w & ~3u), RD32((w & ~3u) + 4),
+                    RD32((w & ~3u) + 8), RD32((w & ~3u) + 12));
+            }
             dumps++;
             break;
         }
@@ -555,10 +572,33 @@ static void pfifo_kick(uint32_t put) {
             break;
         }
         uint32_t method = cmd & 0x1FFC, subch = (cmd >> 13) & 7, count = (cmd >> 18) & 0x7FF;
+        int trapped = 0;
         for (uint32_t i = 0; i < count; i++) {
-            pgraph_method(subch, method, RD32(get));
+            uint32_t data = RD32(get);
             get += 4;
+            if (method == 0x100 && data && i + 1 == count && (*reg(0x400140) & 0x100000)) {   /* software method */
+                *reg(0x400704) = subch << 16 | method;      /* TRAPPED_ADDR */
+                *reg(0x400708) = data;                      /* TRAPPED_DATA_LOW */
+                *reg(0x400108) = 1;                         /* NSOURCE */
+                *reg(0x400100) |= 0x100000;                 /* INTR: ERROR */
+                trapped = 1;
+                break;
+            }
+            pgraph_method(subch, method, data);
             if (!kind) method += 4;
+        }
+        if (trapped) {
+            pb_trapped = 1;
+            pb_put_pending = put;
+            pb_get = get;
+            *reg(NV_USER_GET) = get;
+            *reg(0x003244) = get;
+            kernel_raise_irq(3);   /* NV_GPU_IRQ */
+            /* the driver busy-waits in RAM for push buffer space without yielding: service the interrupt now */
+            extern int kernel_service_interrupts_now(void);
+            kernel_service_interrupts_now();
+            if (!pb_trapped) return;   /* resumed (and finished this kick) inside the ISR */
+            return;
         }
     }
     pb_get = get;
@@ -630,6 +670,12 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     switch ((a - NV_BASE) & ~3u) {
     case 0x600800: if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
     case NV_USER_PUT: pfifo_kick(v); break;
+    case 0x400720:   /* PGRAPH FIFO access: the ISR re-enables it after a software method; the pusher resumes */
+        if ((v & 1) && pb_trapped) {
+            pb_trapped = 0;
+            pfifo_kick(pb_put_pending);
+        }
+        break;
     case NV_USER_GET: pb_get = v & 0x03FFFFFC; break;
     case 0x003244:   /* PFIFO_CACHE1_DMA_GET: XDK 5849 D3D sets the pusher start here, not in the user GET */
         pb_get = v & 0x03FFFFFC;

@@ -123,6 +123,7 @@ uint64_t sched_now_100ns(void) {
 }
 
 GThread *sched_current(void) { return current; }
+X86Context *sched_current_ctx(void) { return current ? &current->ctx : NULL; }
 
 /* Guest threads only switch when they wait; a thread that polls (input, timers) without waiting
  * would starve the others. Polling points call this to yield after 1 ms of continuous running. */
