@@ -667,7 +667,19 @@ uint32_t mmio_read(uint32_t a, int size) {
     return v;
 }
 
+/* Gamma ramp (PRMDIO palette, 256 x RGB). D3D's vblank ISR (0x3A3286) writes index 0 then 768 bytes. Starts as
+ * identity; g_gamma_gen counts changes so the renderer re-uploads its LUT only then. */
+uint8_t g_gamma[768];
+volatile uint32_t g_gamma_gen;
+static uint32_t dac_pos;
+static void gamma_init(void) {
+    static int done;
+    if (done++) return;
+    for (int i = 0; i < 768; i++) g_gamma[i] = (uint8_t)(i / 3);
+}
+
 void mmio_write(uint32_t a, uint32_t v, int size) {
+    gamma_init();
     if (a < NV_BASE || a >= NV_BASE + NV_SIZE) {
         if (a < 0xFE800000u || a >= 0xFE880000u) LOG("[mmio] W%d %08X = %08X (non-NV2A)\n", size * 8, a, v);
         if (size == 4) WR32(a, v); else if (size == 2) WR16(a, (uint16_t)v); else WR8(a, (uint8_t)v);
@@ -683,6 +695,12 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     default: break;
     }
     if (size == 4) WR32(a, v); else if (size == 2) WR16(a, (uint16_t)v); else WR8(a, (uint8_t)v);
+    if (size == 1 && (a - NV_BASE) == 0x6813C8) { dac_pos = (v & 0xFF) * 3; return; }   /* PRMDIO VGA DAC write index */
+    if (size == 1 && (a - NV_BASE) == 0x6813C9) {   /* DAC data: R, G, B per entry = D3D SetGammaRamp */
+        if (dac_pos < 768 && g_gamma[dac_pos] != (uint8_t)v) { g_gamma[dac_pos] = (uint8_t)v; g_gamma_gen++; }
+        dac_pos = (dac_pos + 1) % 768;
+        return;
+    }
     switch ((a - NV_BASE) & ~3u) {
     case 0x600800: g_crtc_start = v; if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
     case NV_USER_PUT: pfifo_kick(v); break;

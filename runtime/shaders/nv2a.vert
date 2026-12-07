@@ -32,6 +32,8 @@ layout(std140, set = 0, binding = 0) uniform Draw {
                            // source: 0 material, 1 vertex diffuse, 2 vertex specular), z light types (2 bits each), w normalize
     vec4 tplane[16];       // texgen planes [stage * 4 + s/t/r/q] (eye / object linear)
     vec4 pparm[2];         // fixed function: point attenuation (SET_POINT_PARAMS); vertex program: [1].x = 1 size from oPts; 0 when off
+    vec4 fogpl;            // fixed function: fog plane (eye space)
+    uvec4 fogm;            // fixed function: x = fog gen mode (0 specular alpha, 1 radial, 2 planar, 3 abs planar, 6 fog coord)
     // only uploaded for lit draws
     vec4 lamb;             // scene ambient (times material), material alpha
     vec4 lemi;             // material emission
@@ -269,7 +271,16 @@ void main() {
         }
         o_t0 = texmat(0, texgen(0, V(9))); o_t1 = texmat(1, texgen(1, V(10)));
         o_t2 = texmat(2, texgen(2, V(11))); o_t3 = texmat(3, texgen(3, V(12)));
-        o_fog = V(5).x;
+        // fog distance by FOG_GEN_MODE (xemu vsh-ff): radial = |eye position|, planar = fog plane . eye position,
+        // abs planar = its magnitude, 0 = specular alpha, 6 = the vertex fog coordinate
+        uint fg = D.fogm.x;
+        if (fg == 1u || fg == 2u || fg == 3u) {
+            vec4 ep = vec4(dot(D.mv[0], p), dot(D.mv[1], p), dot(D.mv[2], p), dot(D.mv[3], p));
+            vec3 e = ep.xyz / (ep.w != 0.0 ? ep.w : 1.0);
+            float pd = dot(D.fogpl.xyz, e) + D.fogpl.w;
+            o_fog = fg == 1u ? length(e) : fg == 3u ? abs(pd) : pd;
+        } else if (fg == 0u) o_fog = V(4).a;
+        else o_fog = V(5).x;
     }
     if (D.fogp.z != 0.0) {   // NV2A fog function (xemu's formulas), result clamped by the rasterizer
         float d = D.fogp.w != 0.0 ? abs(o_fog) : o_fog, f;

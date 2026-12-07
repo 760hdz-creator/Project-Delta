@@ -1609,8 +1609,11 @@ typedef struct {
     float mv[4][4], imv[4][4];   /* fixed function: model-view 0 and its inverse (texgen) */
     uint32_t tgen[4];            /* texgen per stage, 8 bits per s/t/r/q: 0 off, 4 normal map, 5 reflection map */
     uint32_t lctl[4];            /* fixed-function lighting: on, color material, light types, normalize */
+    float tplane[16][4];         /* texgen planes, [stage * 4 + s/t/r/q] (eye / object linear); before pparm, as nv2a.vert */
     float pparm[2][4];           /* fixed-function point attenuation (SET_POINT_PARAMS) when enabled, else all 0 */
-    float tplane[16][4];         /* texgen planes, [stage * 4 + s/t/r/q] (eye / object linear) */
+    float fogpl[4];              /* fixed function: fog plane (SET_FOG_PLANE 0x9D0), eye space */
+    uint32_t fogm[4];            /* fixed function: x = fog gen mode (0 specular alpha, 1 radial, 2 planar, 3 abs planar,
+                                  * 6 fog coordinate) */
     float lamb[4], lemi[4];      /* from here to prog only for lit draws: the others upload DRAW_UNLIT bytes */
     float lgt[32][4];            /* per light: ambient; diffuse, range; direction or position; attenuation */
     float lspot[16][4];          /* per light: spot falloff L, M, N; spot direction xyz, w */
@@ -2294,6 +2297,8 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         memcpy(&u->fogp[1], &g_kreg[(K_FOG_PARAMS >> 2) + 1], 4);
         u->fogp[2] = !(KREG(K_FOG_ENABLE) & 1) ? 0.f : fm == 0x800 || fm == 0x802 ? 2.f : fm == 0x801 || fm == 0x803 ? 3.f : 1.f;
         u->fogp[3] = (fm == 0x802 || fm == 0x803 || fm == 0x804) ? 1.f : 0.f;
+        u->fogm[0] = KREG(K_FOG_GEN_MODE);   /* fixed function: where the fog distance comes from (nv2a.vert) */
+        for (int k = 0; k < 4; k++) u->fogpl[k] = kf(0x9D0 + k * 4);
     }
     { uint32_t fc = KREG(K_FOG_COLOR); u->fogc[0] = (fc & 0xFF) / 255.f; u->fogc[1] = ((fc >> 8) & 0xFF) / 255.f; u->fogc[2] = ((fc >> 16) & 0xFF) / 255.f; u->fogc[3] = 1; }
     u->alpha[0] = (float)(KREG(K_ALPHA_REF) & 0xFF);
@@ -2747,7 +2752,70 @@ static int menu_w, menu_h;
 
 /* Supersampling: one linear blit reads 2x2 texels per pixel, so above 2x it would skip some. Halves the frame (each
  * axis on its own) until it is at most twice the output; returns the image to blit (TRANSFER_SRC) and its size. */
-static VkImage downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *cw, int *ch) {
+static Img *downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *cw, int *ch);
+
+/* Display gamma (gamma.frag): the image about to be shown goes through the guest's gamma ramp (nv2a.c g_gamma, the
+ * DAC palette D3D SetGammaRamp writes; RC's Brightness option). Identity ramps cost nothing. RC_GAMMA=0 turns it off. */
+extern uint8_t g_gamma[768];
+extern volatile uint32_t g_gamma_gen;
+static Img gm_img, gm_lut;
+static int gm_w, gm_h, gm_failed;
+static uint32_t gm_gen;
+static VkPipeline gm_pipe;
+static Img *gamma_pass(VkCommandBuffer cb, Frame *f, Img *src, int w, int h) {
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("RC_GAMMA"); off = e && *e == '0'; }
+    if (off || gm_failed || !g_gamma_gen) return src;
+    end_rendering();
+    if (!fx_pl && !fx_init()) { gm_failed = 1; return src; }
+    if (!gm_pipe) {
+        gm_pipe = fx_pipeline(VK_FORMAT_R8G8B8A8_UNORM, spv_gamma_frag, sizeof spv_gamma_frag);
+        if (!gm_pipe || !img_create(&gm_lut, 256, 1, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+            gm_failed = 1;
+            LOG("[gpu] gamma pass unavailable\n");
+            return src;
+        }
+    }
+    if (!gm_img.img || gm_w != w || gm_h != h) {
+        img_destroy_later(&gm_img);
+        if (!img_create(&gm_img, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+            gm_failed = 1;
+            return src;
+        }
+        gm_w = w; gm_h = h;
+    }
+    uint32_t gen = g_gamma_gen;
+    if (gen != gm_gen) {
+        VkDeviceSize o;
+        uint8_t *p = ring_alloc(&f->stage, 1024, 16, &o);
+        if (!p) return src;
+        for (int i = 0; i < 256; i++) { p[i * 4] = g_gamma[i * 3]; p[i * 4 + 1] = g_gamma[i * 3 + 1]; p[i * 4 + 2] = g_gamma[i * 3 + 2]; p[i * 4 + 3] = 255; }
+        barrier(cb, &gm_lut, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy rg = {o, 256, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {256, 1, 1}};
+        vkCmdCopyBufferToImage(cb, f->stage.buf, gm_lut.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+        static int logged;
+        if (logged++ < 4)
+            LOG("[gpu] gamma ramp: R %u %u %u %u %u  G %u %u %u  B %u %u %u (0, 64, 128, 192, 255)\n", g_gamma[0], g_gamma[64 * 3],
+                g_gamma[128 * 3], g_gamma[192 * 3], g_gamma[255 * 3], g_gamma[64 * 3 + 1], g_gamma[128 * 3 + 1], g_gamma[255 * 3 + 1],
+                g_gamma[64 * 3 + 2], g_gamma[128 * 3 + 2], g_gamma[255 * 3 + 2]);
+        gm_gen = gen;
+    }
+    barrier(cb, &gm_lut, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(cb, src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(cb, &gm_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkDescriptorImageInfo t[3] = {{fx_linear, src->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                  {fx_linear, gm_lut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                  {fx_linear, gm_lut.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkRect2D area = {{0, 0}, {(uint32_t)w, (uint32_t)h}};
+    if (!fx_pass(gm_pipe, gm_img.view, w, h, area, 0, t)) return src;
+    barrier(cb, &gm_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(cb, src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    return &gm_img;
+}
+
+static Img *downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *cw, int *ch) {
     static struct { Img im; int w, h; } ds[4];
     Img *src = &s->color;
     *cw = s->hw; *ch = s->hh;
@@ -2770,7 +2838,7 @@ static VkImage downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *c
         src = &ds[i].im;
         *cw = w; *ch = h;
     }
-    return src->img;
+    return src;
 }
 
 /* PVIDEO overlay (XMV movies): the YUY2 frame the guest queued, converted on the CPU and blitted over the presented
@@ -2866,7 +2934,7 @@ static void submit_and_present(Surface *s) {
             else if (wa > sa) dw = (int)(dh * sa + 0.5f); else dh = (int)(dw / sa + 0.5f);
             int dx = ((int)sc_ext.width - dw) / 2, dy = ((int)sc_ext.height - dh) / 2;
             int cw, ch;
-            VkImage src = downsample(cb, s, dw, dh, &cw, &ch);
+            VkImage src = gamma_pass(cb, f, downsample(cb, s, dw, dh, &cw, &ch), cw, ch)->img;
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
             vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc_img[img],
@@ -2939,8 +3007,9 @@ static void submit_and_present(Surface *s) {
     if (sr != VK_SUCCESS) { LOG("[gpu] vkQueueSubmit failed %d\n", sr); gpu_ok = -1; return; }
     if (shoot) {
         vkQueueWaitIdle(queue);
-        char path[64];
-        snprintf(path, sizeof path, "out/shot_%05u.ppm", frame_no);
+        char path[192];
+        const char *pre = getenv("RC_SHOTPREFIX");   /* RC_SHOTPREFIX=<path prefix>: default out/shot_ */
+        snprintf(path, sizeof path, "%s%05u.ppm", pre && *pre && strlen(pre) < 160 ? pre : "out/shot_", frame_no);
         FILE *fp = fopen(path, "wb");
         if (fp) {
             int bgr = out && sc_fmt == VK_FORMAT_B8G8R8A8_UNORM;
