@@ -304,6 +304,13 @@ static void lod_hide_hook(X86Context *c) {
 
 /* recomp/hooks.txt entry hooks (RC_HOOKLOG=1 logs registers and the first stack slots) */
 void x86_hook(X86Context *c, uint32_t va) {
+    if (va == 0x1168F) {   /* RC fatal-error screen (ends in `jmp $`): arg = message key, "OutOfMemory" or other */
+        char s[128] = "";
+        uint32_t p = ARG(0);
+        for (int i = 0; p && i < 127 && RD8(p + i); i++) s[i] = (char)RD8(p + i);
+        LOG("[rc] fatal error screen \"%s\" (ret %08X)\n", s, RD32(c->esp));
+        return;
+    }
     if (va == 0x4CD00) { lod_hide_hook(c); return; }
     if (va == 0xF1D60) { change_level_hook(c); return; }
     if (va == 0x34F80 && getenv("RC_STREAMLOG")) {   /* PlayStreamById(checksum): table at [29E83C], count [29E840] */
@@ -427,6 +434,17 @@ void x86_hle(X86Context *c, uint32_t va) {
         c->esp += 4;
         return;
     }
+    case 0x32A502: /* HRESULT DirectSoundCreate(LPGUID, LPDIRECTSOUND *, LPUNKNOWN): no audio device yet
+                    * (DSOUND HLE for XDK 5849 not done; the lifted library waits on APU hardware) */
+        LOG("[dsound] DirectSoundCreate: DSERR_NODRIVER (audio not implemented yet)\n");
+        if (ARG(1)) WR32(ARG(1), 0);
+        ret_std(c, 3, 0x88780078u);
+        return;
+    case 0x32A549: /* HRESULT DirectSoundCreateBuffer/Stream(LPCDS..DESC, LPDIRECTSOUND.. *) (one body): same */
+        LOG("[dsound] DirectSoundCreateBuffer/Stream: DSERR_NODRIVER (ret %08X)\n", RD32(c->esp));
+        if (ARG(1)) WR32(ARG(1), 0);
+        ret_std(c, 2, 0x88780078u);
+        return;
     default:
         if (dsound_hle(c, va)) return;
         rt_fatal("no HLE implementation for %08X (ret %08X)", va, RD32(c->esp));

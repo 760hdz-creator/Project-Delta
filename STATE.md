@@ -59,6 +59,17 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   RC_EHLOG=1 logs raise/frames/continue. C++ throw type + thrown string decoded in the log.
 - build.py: runtime objects now depend on recomp/include/x86rt.h + x86simd.h (stale struct layout bit us once).
 
+## Boot progress (2026-12-06 11:20 PM)
+- AvSendTVEncoderOption option 6 (AV_QUERY_AV_CAPABILITIES) -> 0x00400100 (pack 0, NTSC-M, 60 Hz). D3D caches it
+  at [0x3A96EC]; mode table 0x3A6390 (12-byte entries: flags(pack|std<<8|rate), w, h, ptr). D3D SetMode 0x39F135,
+  Direct3D_CreateDevice 0x397A80 (UE2 caller 0x25AED0). 0 gave "No fullscreen display modes found".
+- XDK 5849 D3D starts the pusher via PFIFO CACHE1_DMA_GET (0x3244), handled in nv2a.c mmio_write.
+- RC fatal-error screen = 0x1168F (`jmp $` after drawing): hooked, logs the message ([rc] fatal error screen).
+- DirectSoundCreate 32A502 and DirectSoundCreateBuffer/Stream 32A549 HLE'd as DSERR_NODRIVER (temporary).
+- Now: GUIContent.utx loaded, LECIntro.xmv opened, then "discread: Unable to enable XMV audio stream 0":
+  XMV needs a DSOUND stream -> the DSOUND HLE is required next.
+- 8gramlabs_project_delta_katarn_class_launcher.html: the user's launcher mockup (added 10:30 PM), committed.
+
 ## Audio (next)
 - AC97: GLOB_STA codec-ready and bus-master reset bits faked in nv2a.c mmio_read.
 - Lifted DSOUND then spins in DirectSoundCreate (0x32A502 -> loop 0x32D433) waiting on the APU. Plan: HLE the

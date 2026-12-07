@@ -1507,8 +1507,8 @@ def main():
         cont_set |= cs
     clash = cont_set & set(funcs)
     for t in clash:   # a weak seed landed on a continuation: drop that function
-        if t in strong:
-            raise SystemExit(f"eh: continuation {t:X} is a strong function start")
+        if t in strong:   # a runtime miss (seeds_extra.txt) from before the continuation was known
+            print(f"eh: continuation {t:X} was a strong start (seeds_extra.txt?): dropped")
         del funcs[t]
     starts -= cont_set
     # Owner = the function that installs the EH frame: it references the FuncInfo thunk (push offset thunk /

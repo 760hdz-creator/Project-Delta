@@ -622,6 +622,11 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     case 0x600800: if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
     case NV_USER_PUT: pfifo_kick(v); break;
     case NV_USER_GET: pb_get = v & 0x03FFFFFC; break;
+    case 0x003244:   /* PFIFO_CACHE1_DMA_GET: XDK 5849 D3D sets the pusher start here, not in the user GET */
+        pb_get = v & 0x03FFFFFC;
+        *reg(NV_USER_GET) = pb_get;
+        if (pb_log > 0) LOG("[pb] CACHE1_DMA_GET %08X\n", pb_get);
+        break;
     case 0x008700:                                        /* PVIDEO_BUFFER: buffer queued for display */
         if (v & 0x01) ov_buffer = 0;
         if (v & 0x10) ov_buffer = 1;

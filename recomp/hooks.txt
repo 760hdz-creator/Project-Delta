@@ -3,3 +3,5 @@
 3AC03C XGetDevicesQuery
 3AC07D XGetDeviceChanges
 3CB4D SmallFree
+1168F FatalHalt
+39F135 D3DSetMode

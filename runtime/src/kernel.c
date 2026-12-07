@@ -647,7 +647,14 @@ K(24, ExQueryNonVolatileSetting) {
     return STATUS_SUCCESS;
 }
 K(1, AvGetSavedDataAddress) { return 0; }
-K(2, AvSendTVEncoderOption) { if (ARG(3)) WR32(ARG(3), 0); return 0; }
+K(2, AvSendTVEncoderOption) {
+    /* (RegisterBase, Option, Param, *Result). Option 6 = AV_QUERY_AV_CAPABILITIES: D3D builds its display-mode
+     * list from it (RC: "No fullscreen display modes found" with 0). pack 0 (composite; D3D mode table 0x3A6390 has packs 0/3/4/5, HDTV = 4) | AV_STANDARD_NTSC_M |
+     * AV_FLAGS_60Hz. */
+    uint32_t r = ARG(1) == 6 ? 0x00u | 0x100u | 0x00400000u : 0;
+    if (ARG(3)) WR32(ARG(3), r);
+    return 0;
+}
 K(3, AvSetDisplayMode) { return 0; }
 K(4, AvSetSavedDataAddress) { return 0; }
 K(47, HalRegisterShutdownNotification) { return 0; }

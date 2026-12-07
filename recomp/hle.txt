@@ -7,3 +7,7 @@
 3ABF68 XInputClose
 3ABF74 XInputGetState
 3ABFE7 XInputSetState
+
+# DSOUND (XDK 5849): no audio device until the DSOUND HLE is written (hle.c).
+32A502 DirectSoundCreate
+32A549 DirectSoundCreateBuffer
