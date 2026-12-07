@@ -669,7 +669,7 @@ static void swizzle_tables(int w, int h, uint32_t *xs, uint32_t *ys) {
 }
 
 enum { TF_NONE, TF_Y8, TF_AY8, TF_A8, TF_A8Y8, TF_1555, TF_X555, TF_4444, TF_565, TF_8888, TF_X888, TF_I8,
-       TF_ABGR, TF_BGRA, TF_RGBA, TF_DXT1, TF_DXT3, TF_DXT5, TF_DEPTH };
+       TF_ABGR, TF_BGRA, TF_RGBA, TF_DXT1, TF_DXT3, TF_DXT5, TF_DEPTH, TF_R6G5B5, TF_G8B8 };
 typedef struct { int kind, bpp, swizzled; } TexFmt;
 
 static TexFmt tex_format(uint32_t c) {
@@ -699,6 +699,8 @@ static TexFmt tex_format(uint32_t c) {
     case 0x1E: f.kind = TF_X888; f.bpp = 4; f.swizzled = 0; break;
     case 0x1F: f.kind = TF_A8; f.bpp = 1; f.swizzled = 0; break;
     case 0x20: f.kind = TF_A8Y8; f.bpp = 2; f.swizzled = 0; break;
+    case 0x27: f.kind = TF_R6G5B5; f.bpp = 2; break;                  /* D3DFMT_L6V5U5 (bump luminance) */
+    case 0x28: f.kind = TF_G8B8; f.bpp = 2; break;                    /* D3DFMT_V8U8 (bump du/dv) */
     case 0x2A: f.kind = TF_DEPTH; f.bpp = 4; break;                   /* depth X8_Y24 fixed (shadow maps) */
     case 0x2C: f.kind = TF_DEPTH; f.bpp = 2; break;                   /* depth Y16 fixed */
     case 0x2E: f.kind = TF_DEPTH; f.bpp = 4; f.swizzled = 0; break;
@@ -772,6 +774,10 @@ static uint32_t texel(int kind, const uint8_t *p, const uint32_t *pal) {
     case TF_565:
         v = p[0] | p[1] << 8;
         return c5(v >> 11) | c6((v >> 5) & 63) << 8 | c5(v & 31) << 16 | 0xFF000000u;
+    case TF_R6G5B5:   /* no bump environment mapping: sampled as plain color (as xemu's channel layout) */
+        v = p[0] | p[1] << 8;
+        return c6(v >> 10) | c5((v >> 5) & 31) << 8 | c5(v & 31) << 16 | 0xFF000000u;
+    case TF_G8B8: return (uint32_t)p[1] << 8 | (uint32_t)p[0] << 16 | 0xFF000000u;
     case TF_8888: return p[2] | p[1] << 8 | p[0] << 16 | (uint32_t)p[3] << 24;
     case TF_X888: return p[2] | p[1] << 8 | p[0] << 16 | 0xFF000000u;
     case TF_ABGR: return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
