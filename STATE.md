@@ -235,3 +235,17 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   RAS_02B, RAS_04A, YYY_01B, YYY_04B, YYY_35A, CTF_Hangar all clean. Geonosis sky haze matches the reference (the YouTube
   capture is a little more saturated). The game's own bloom chain (128x128 .. 45x30 targets, fullscreen composite) runs.
 - RC_INPUT right stick: RUP/RDOWN/RLEFT/RRIGHT (physical stick). Camera default is no flip now (RC_INVERTX/Y=1 invert).
+
+## Launcher, settings, texture pack (2026-12-07 ~1:30 PM)
+- installer/: Dear ImGui (D3D11) setup + launcher, Katarn HUD design converted from the HTML mockup. build:
+  `python -I installer\build.py [--skip-package] --out <ABSOLUTE path>`. Test shots: RC_LAUNCHER_SHOT/TAB/SIZE/MODAL.
+  README shots: deploy tab shows the user's default folder (DefaultDir ignores LOCALAPPDATA) - do not publish it.
+- New runtime settings: RC_DISPLAY (monitor index), RC_BRIGHTNESS (0.5-1.5, gamma LUT; F1 menu item too).
+- Camera: no longer flipped by default (THUG leftover). RC_INVERTX=1 / RC_INVERTY=1 invert.
+- 60 fps: pacer stands down when FIFO + 59-61 Hz display (g_vsync_paces). Steady 60 in GEO_01A.
+- Texture pack (assets/SWRC_Reskin-Remaster.7z, PC UE2 .utx): tools/texpack.py --src <7z|folder> --out <dir>
+  writes DDS + index.txt (CRC32 of EVERY Xbox mip level: the game uploads level 1 because System.ini has
+  TextureDetail*=Lower). hdtex.c: index.txt present -> exact CRC mode (RC_HDTEXLOG=1 logs guest CRCs).
+  Packages: Xbox 145 (compact export size/offset), 156/157, PC 159 (extra index before the name). 752 textures.
+  The pack's Geonosis rock is much more orange than Xbox: the pack's own art (median brightness ratio ~1.0).
+- Not done: TextureDetail=Normal in System.ini (would need more of the 64 MB guest RAM; untested).

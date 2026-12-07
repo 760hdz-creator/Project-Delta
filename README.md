@@ -30,6 +30,8 @@ for 64-bit Windows, with its own Vulkan renderer. No emulator.
 - [Download](#download)
 - [Status](#status)
 - [Screenshots](#screenshots)
+- [Launcher and settings](#launcher-and-settings)
+- [Texture pack](#texture-pack)
 - [Controls](#controls)
 - [How it works](#how-it-works)
 - [Building from source (developers)](#building-from-source-developers)
@@ -37,8 +39,9 @@ for 64-bit Windows, with its own Vulkan renderer. No emulator.
 
 ## Download
 
-There is no release yet. The installer and launcher come once the game can be played from start to finish. Until
-then, developers can [build it from source](#building-from-source-developers).
+There is no release yet. The installer and launcher are built (see [Launcher and settings](#launcher-and-settings));
+the first release comes once the game can be played from start to finish. Until then, developers can
+[build it from source](#building-from-source-developers).
 
 Releases will appear on [git.8gramlabs.com](https://git.8gramlabs.com/8gramlabs/Project-Delta/releases),
 [GitLab](https://gitlab.com/octagram-labs-group/Project-Delta/-/releases) and
@@ -72,12 +75,14 @@ Early, but the game runs. Tested on Windows 11.
 | Profiles and saves | Create, save and load work |
 | Main menu, New Game | Works ("Sign in failed" is expected: no Xbox Live) |
 | Prologue (Kamino) | Intro cinematic, hangar and squad, gunship briefing |
-| Geonosis (first mission) | Loads and plays at 55-60 fps |
+| Geonosis (first mission) | Loads and plays at a steady 60 fps |
 | All 78 maps | Every campaign, multiplayer and briefing map loads (map sweep, `tools/level_sweep.py`) |
 | Rendering | Bump-mapped armor, weapons and world, fog, gamma ramp; compared with Xbox footage |
 | Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
 | Movies (XMV) | Menu and intro movies play |
-| Installer, launcher, release | Not yet |
+| Installer and launcher | Built: installs from your disc image, all display and graphics settings |
+| Texture pack | SWRC Reskin-Remaster (PC) works, see [Texture pack](#texture-pack) |
+| Release | Not yet |
 
 ## Screenshots
 
@@ -93,11 +98,60 @@ Early, but the game runs. Tested on Windows 11.
 
 </div>
 
+## Launcher and settings
+
+`ProjectDelta-Setup.exe` is the installer and, once installed, the launcher. It builds the game from your disc image
+on your PC, then starts it, checks for updates, verifies the install and repairs it.
+
+<div align="center">
+
+![Launcher: display and graphics](docs/images/launcher_display.jpg)
+
+</div>
+
+| Setting | Options |
+|---|---|
+| Monitor | Any connected monitor |
+| Window size | Auto, 1280x720 to 3840x2160; fullscreen (borderless) uses the monitor's resolution |
+| Aspect ratio, fit | 16:9 or the original 4:3; keep aspect or stretch |
+| Frame rate | 60 fps (the game's own rate, paced to the display) or 30 fps |
+| VSync | On or off |
+| Brightness | 50 to 150 % |
+| Render resolution | 1x to 8x the Xbox's 480 lines |
+| Anti-aliasing | FXAA |
+| Texture filtering | Off, 2x to 16x anisotropic |
+| Lighting | Ambient occlusion, specular highlights, bump mapping |
+| Camera | Invert up / down, invert left / right; second controller |
+
+The same settings are in `settings.ini` in the install folder, and most of them in the in-game pause menu.
+
+## Texture pack
+
+Project Delta can use the **SWRC Reskin-Remaster** texture pack, made by the Republic Commando modding community for
+the PC release. It isn't included: use your own copy. In the launcher, open **Texture Pack & Mods**, pick the pack's
+`.7z` (or its unpacked folder) and press **IMPORT PACK**, then switch **Use the texture pack** on.
+
+The import (`tools/texpack.py`) reads the PC texture packages and the Xbox ones from your disc, pairs each texture by
+package and name, and keeps the pack's high-resolution images. In the game, each Xbox texture is swapped for its
+pack version as it loads. About 750 textures are covered: weapons, HUD, characters, Geonosis, Kamino and more.
+
+<div align="center">
+
+![Without and with the texture pack](docs/images/texture_pack.jpg)
+
+*Geonosis without (left) and with (right) the texture pack.*
+
+![Launcher: texture pack](docs/images/launcher_mods.jpg)
+
+</div>
+
 ## Controls
 
 - **Xbox / XInput controller:** as on the Xbox.
-- **Esc** or **F1:** the pause menu (fullscreen, frame rate, camera direction, supersampling, anti-aliasing,
-  ambient occlusion, texture filtering).
+- **Keyboard:** arrows = D-pad, Enter = Start, Backspace = Back, Z X C V = A B X Y, F / G = Black / White,
+  Q / E = left / right trigger, WASD = move, IJKL = look.
+- **Esc** or **F1:** the pause menu (fullscreen, frame rate, brightness, camera direction, supersampling,
+  anti-aliasing, ambient occlusion, texture filtering).
 - **F11:** fullscreen on and off.
 
 ## How it works
