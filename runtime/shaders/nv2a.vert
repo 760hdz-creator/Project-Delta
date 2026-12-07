@@ -22,6 +22,8 @@ layout(std140, set = 0, binding = 0) uniform Draw {
     uvec4 tmode;
     vec4 sfac[2];          // final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR)
     vec4 fogp;             // fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs
+    vec4 bump[4];          // bump environment matrices (pixel stage)
+    vec4 bumpl[4];
     uvec4 vmap;            // per vertex attribute a byte: its place in the vertex, 255 = constant
     vec4 mv[4];            // fixed function model-view 0 (rows = output components, as comp)
     vec4 imv[4];           // its inverse

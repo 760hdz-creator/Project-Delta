@@ -378,7 +378,7 @@ static void barrier(VkCommandBuffer cb, Img *im, VkImageAspectFlags aspect, VkIm
     b.oldLayout = im->layout; b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = im->img;
-    b.subresourceRange = (VkImageSubresourceRange){aspect, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+    b.subresourceRange = (VkImageSubresourceRange){aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &b);
     im->layout = to;
 }
@@ -816,22 +816,14 @@ static uint32_t tex_bytes(TexFmt f, int w, int h, int levels, uint32_t pitch) {
     return n;
 }
 
-/* decode into the staging ring and record the upload into the frame's upload command buffer */
-static int create_texture(TexEntry *e, TexFmt f, int levels, const uint32_t *pal) {
-    int w = e->w, h = e->h, dxt = f.kind >= TF_DXT1;
-    if (dxt && ((w & 3) || (h & 3))) return 0;
-    if (!f.swizzled && !dxt) levels = 1;
-    int nl = 0;
-    VkBufferImageCopy regions[16];
-    Frame *fr = &frames[fi];
-    uint32_t src = e->addr;
-    for (int l = 0; l < levels && l < 16; l++) {
-        int lw = w >> l, lh = h >> l;
-        if (lw < 1) lw = 1;
-        if (lh < 1) lh = 1;
-        VkDeviceSize off;
+/* one mip level of guest texture data at src -> staging ring (*off); returns the guest bytes it used, 0 on failure */
+static uint32_t stage_level(Frame *fr, TexFmt f, uint32_t src, int lw, int lh, uint32_t epitch, const uint32_t *pal,
+                            VkDeviceSize *off_out) {
+    int dxt = f.kind >= TF_DXT1;
+    VkDeviceSize off;
+    uint32_t used;
+    {
         if (dxt) {
-            if (l > 0 && (lw < 4 || lh < 4)) break;
             uint32_t bsz = f.kind == TF_DXT1 ? 8 : 16, bw = (lw + 3) / 4, bh = (lh + 3) / 4, sz = bw * bh * bsz;
             if (has_bc) {
                 uint8_t *p = ring_alloc(&fr->stage, sz, 16, &off);
@@ -849,7 +841,7 @@ static int create_texture(TexEntry *e, TexFmt f, int levels, const uint32_t *pal
                                 out[(by * 4 + y) * lw + bx * 4 + x] = blk[y * 4 + x];
                     }
             }
-            src += sz;
+            used = sz;
         } else {
             uint32_t *out = ring_alloc(&fr->stage, (VkDeviceSize)lw * lh * 4, 16, &off);
             if (!out) return 0;
@@ -860,19 +852,49 @@ static int create_texture(TexEntry *e, TexFmt f, int levels, const uint32_t *pal
                 for (int y = 0; y < lh; y++)
                     for (int x = 0; x < lw; x++) out[y * lw + x] = texel(f.kind, base + (xs[x] | ys[y]) * f.bpp, pal);
                 free(xs); free(ys);
-                src += (uint32_t)lw * lh * f.bpp;
+                used = (uint32_t)lw * lh * f.bpp;
             } else {
-                uint32_t pitch = e->pitch ? e->pitch : (uint32_t)lw * f.bpp;
+                uint32_t pitch = epitch ? epitch : (uint32_t)lw * f.bpp;
                 for (int y = 0; y < lh; y++)
                     for (int x = 0; x < lw; x++) out[y * lw + x] = texel(f.kind, base + y * pitch + x * f.bpp, pal);
+                used = pitch * lh;
             }
         }
+    }
+    *off_out = off;
+    return used;
+}
+
+static VkFormat tex_vkformat(TexFmt f) {
+    int dxt = f.kind >= TF_DXT1;
+    return dxt && !has_bc ? VK_FORMAT_R8G8B8A8_UNORM : f.kind == TF_DXT1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK :
+           f.kind == TF_DXT3 ? VK_FORMAT_BC2_UNORM_BLOCK : f.kind == TF_DXT5 ? VK_FORMAT_BC3_UNORM_BLOCK :
+           VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+/* decode into the staging ring and record the upload into the frame's upload command buffer */
+static int create_texture(TexEntry *e, TexFmt f, int levels, const uint32_t *pal) {
+    int w = e->w, h = e->h, dxt = f.kind >= TF_DXT1;
+    if (dxt && ((w & 3) || (h & 3))) return 0;
+    if (!f.swizzled && !dxt) levels = 1;
+    int nl = 0;
+    VkBufferImageCopy regions[16];
+    Frame *fr = &frames[fi];
+    uint32_t src = e->addr;
+    for (int l = 0; l < levels && l < 16; l++) {
+        int lw = w >> l, lh = h >> l;
+        if (lw < 1) lw = 1;
+        if (lh < 1) lh = 1;
+        if (dxt && l > 0 && (lw < 4 || lh < 4)) break;
+        VkDeviceSize off;
+        uint32_t used = stage_level(fr, f, src, lw, lh, e->pitch, pal, &off);
+        if (!used) return 0;
+        src += used;
         regions[nl] = (VkBufferImageCopy){off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)l, 0, 1}, {0, 0, 0},
                                           {(uint32_t)lw, (uint32_t)lh, 1}};
         nl++;
     }
-    VkFormat vf = dxt && !has_bc ? VK_FORMAT_R8G8B8A8_UNORM : f.kind == TF_DXT1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : f.kind == TF_DXT3 ? VK_FORMAT_BC2_UNORM_BLOCK :
-                  f.kind == TF_DXT5 ? VK_FORMAT_BC3_UNORM_BLOCK : VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat vf = tex_vkformat(f);
     if (!e->im.img && !img_create(&e->im, w, h, nl, vf, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                   VK_IMAGE_ASPECT_COLOR_BIT)) return 0;   /* an existing image is re-uploaded in place */
     barrier(fr->up, &e->im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1066,6 +1088,92 @@ static VkImageView tex_view(TexEntry *e) {
 static ZSurface *find_zs(uint32_t addr) {
     for (int i = 0; i < n_zss; i++) if (zss[i].addr == addr && zss[i].depth.img) return &zss[i];
     return NULL;
+}
+
+/* ---- cube maps (texture format bit 2): 6 faces, each a swizzled (or DXT) mip chain; faces 128-byte aligned (as
+ * xemu). Order +X -X +Y -Y +Z -Z = Vulkan's layer order. The characters' lighting (normalization / environment cubes
+ * in the register combiners) read black without them. ---- */
+static Img white_cube;
+#define CUBE_CACHE 64
+static struct { Img im; uint32_t addr, fmt, last_frame; uint64_t hash; } cubes[CUBE_CACHE];
+
+static int img_create_cube(Img *im, uint32_t w, uint32_t levels, VkFormat fmt) {
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    ci.imageType = VK_IMAGE_TYPE_2D; ci.format = fmt; ci.extent = (VkExtent3D){w, w, 1};
+    ci.mipLevels = levels; ci.arrayLayers = 6; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VKC(vkCreateImage(dev, &ci, 0, &im->img));
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(dev, im->img, &mr);
+    if (!img_alloc(mr, &im->mem)) { vkDestroyImage(dev, im->img, 0); im->img = 0; return 0; }
+    VKC(vkBindImageMemory(dev, im->img, im->mem.mem, im->mem.off));
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, im->img, VK_IMAGE_VIEW_TYPE_CUBE, fmt,
+                                {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 6}};
+    VKC(vkCreateImageView(dev, &vi, 0, &im->view));
+    im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return 1;
+}
+
+static VkImageView get_cube(int i) {
+    uint32_t fmtw = KREG(K_TEX_FORMAT(i));
+    uint32_t dma = KREG((fmtw & 3) == 2 ? K_DMA_B : K_DMA_A);
+    uint32_t addr = (nv2a_dma_base(dma) + KREG(K_TEX_OFFSET(i))) & 0x03FFFFFF;
+    TexFmt f = tex_format((fmtw >> 8) & 0xFF);
+    int dxt = f.kind >= TF_DXT1 && f.kind <= TF_DXT5;
+    if (f.kind == TF_NONE || f.kind == TF_DEPTH || f.kind == TF_I8 || (!f.swizzled && !dxt)) {
+        static int warned;
+        if (!warned++) LOG("[gpu] cube map format %08X not supported\n", fmtw);
+        return 0;
+    }
+    int w = 1 << ((fmtw >> 20) & 15), levels = (fmtw >> 16) & 15;
+    if (levels < 1) levels = 1;
+    if (w > 2048) return 0;
+    int nlev = 0;   /* levels uploaded: DXT stops below 4x4 */
+    for (int l = 0; l < levels && l < 16; l++) { if (dxt && l > 0 && (w >> l) < 4) break; nlev++; }
+    uint32_t face = (tex_bytes(f, w, w, levels, 0) + 127) & ~127u;
+    uint64_t hsh = hash_mem(addr, face * 6, 0xCBF29CE484222325ull);
+    int slot = -1, lru = 0;
+    for (int k = 0; k < CUBE_CACHE; k++) {
+        if (cubes[k].im.img && cubes[k].addr == addr && cubes[k].fmt == fmtw && cubes[k].hash == hsh) {
+            cubes[k].last_frame = frame_no;
+            return cubes[k].im.view;
+        }
+        if (!cubes[k].im.img) { if (slot < 0) slot = k; }
+        else if (cubes[k].last_frame < cubes[lru].last_frame || !cubes[lru].im.img) lru = k;
+    }
+    if (slot < 0) slot = lru;
+    if (cubes[slot].im.img && cubes[slot].last_frame == frame_no) return 0;   /* all in use this frame */
+    img_destroy_later(&cubes[slot].im);
+    Frame *fr = &frames[fi];
+    VkBufferImageCopy regions[6 * 16];
+    int nr = 0;
+    for (int fc = 0; fc < 6; fc++) {
+        uint32_t src = addr + face * (uint32_t)fc;
+        for (int l = 0; l < nlev; l++) {
+            int lw = w >> l;
+            if (lw < 1) lw = 1;
+            VkDeviceSize off;
+            uint32_t used = stage_level(fr, f, src, lw, lw, 0, NULL, &off);
+            if (!used) return 0;
+            src += used;
+            regions[nr++] = (VkBufferImageCopy){off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)l, (uint32_t)fc, 1},
+                                                {0, 0, 0}, {(uint32_t)lw, (uint32_t)lw, 1}};
+        }
+    }
+    if (!img_create_cube(&cubes[slot].im, (uint32_t)w, (uint32_t)nlev, tex_vkformat(f))) return 0;
+    Img *im = &cubes[slot].im;
+    barrier(fr->up, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(fr->up, fr->stage.buf, im->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)nr, regions);
+    barrier(fr->up, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fr->up_used = 1;
+    st_newtex++;
+    cubes[slot].addr = addr; cubes[slot].fmt = fmtw; cubes[slot].hash = hsh; cubes[slot].last_frame = frame_no;
+    {
+        static int n;
+        if (n++ < 8) LOG("[gpu] cube map %08X fmt %08X %dx%d levels %d\n", addr, fmtw, w, w, nlev);
+    }
+    return im->view;
 }
 
 /* stage i -> image view (or 0); *rect = linear texture (unnormalized coordinates); *zmax > 0: depth texture */
@@ -1490,6 +1598,8 @@ typedef struct {
     uint32_t tmode[4];
     float sfac[2][4];            /* final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR) */
     float fogp[4];               /* fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs */
+    float bump[4][4];            /* per stage: bump environment matrix m00 m01 m10 m11 (BUMPENVMAP stages) */
+    float bumpl[4][4];           /* per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit) */
     uint32_t vmap[4];            /* per vertex attribute a byte: its place in the vertex, 0xFF = constant */
     float mv[4][4], imv[4][4];   /* fixed function: model-view 0 and its inverse (texgen) */
     uint32_t tgen[4];            /* texgen per stage, 8 bits per s/t/r/q: 0 off, 4 normal map, 5 reflection map */
@@ -1629,15 +1739,19 @@ static int vk_init(void) {
     }
     if (!swapchain_create()) return 0;
 
-    /* descriptors: 0 draw UBO (dynamic), 1 vertices SSBO (dynamic), 2..5 textures */
-    VkDescriptorSetLayoutBinding b[6] = {
+    /* descriptors: 0 draw UBO (dynamic), 1 vertices SSBO (dynamic), 2..5 textures, 6..9 cube textures */
+    VkDescriptorSetLayoutBinding b[10] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT, 0},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
         {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
         {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
-        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0}};
-    VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 6, b};
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0}};
+    VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 10, b};
     VKC(vkCreateDescriptorSetLayout(dev, &dli, 0, &dsl));
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl};
     VKC(vkCreatePipelineLayout(dev, &pli, 0, &plal));
@@ -1660,7 +1774,7 @@ static int vk_init(void) {
         VkSemaphoreCreateInfo sei = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VKC(vkCreateSemaphore(dev, &sei, 0, &f->acquired));
         VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 16384}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 16384},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 65536}};
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 131072}};
         VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 16384, 3, ps};
         VKC(vkCreateDescriptorPool(dev, &dpi, 0, &f->dpool));
         if (!ring_create(&f->vtx, VTX_RING + VTX_PAD, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return 0;
@@ -1686,6 +1800,13 @@ static int vk_init(void) {
     VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdClearColorImage(CMD(), white_tex.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &one, 1, &rg);
     barrier(CMD(), &white_tex, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!img_create_cube(&white_cube, 1, 1, VK_FORMAT_R8G8B8A8_UNORM)) return 0;
+    barrier(CMD(), &white_cube, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    {
+        VkImageSubresourceRange crg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6};
+        vkCmdClearColorImage(CMD(), white_cube.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &one, 1, &crg);
+    }
+    barrier(CMD(), &white_cube, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     LOG("[gpu] Vulkan ready: %s (API %u.%u), depth %s, scale %d\n", pprops.deviceName, VK_API_VERSION_MAJOR(pprops.apiVersion),
         VK_API_VERSION_MINOR(pprops.apiVersion), depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8", g_scale);
     return 1;
@@ -2101,6 +2222,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         g_draw_idx = idx++;
         int d = g_cap_dbg ? 10 : dbg;
         if (d == 11) d = topo == KTOPO_POINTS ? 1 : 0;   /* RC_DBGCOLOR=11: only point draws, magenta */
+        if (d == 12 && (KREG(K_COMB_CONTROL) & 0xFF) < 5) d = 0;   /* RC_DBGCOLOR=12: only draws with 5+ combiner stages */
         u->mode[3] = (uint32_t)d | (d == 10 ? g_draw_idx << 8 : 0);
     }
     for (int s = 0; s < 4; s++) if (KREG(K_TEXMAT_EN + s * 4) & 1) u->mode[2] |= 1u << s;
@@ -2164,8 +2286,12 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     u->alpha[3] = 1.f;
 
     /* textures (may end rendering for render-target-to-texture transitions) */
-    VkDescriptorImageInfo ii[4];
+    VkDescriptorImageInfo ii[8];   /* 0..3 2D, 4..7 cube */
     memset(ii, 0, sizeof ii);   /* padding too: compared bytewise */
+    for (int t = 0; t < 4; t++) {
+        ii[4 + t].sampler = blit_sampler; ii[4 + t].imageView = white_cube.view;
+        ii[4 + t].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
     uint32_t prog = KREG(K_SHADER_STAGE_PROG);
     for (int t = 0; t < 4; t++) {
         ii[t].sampler = blit_sampler; ii[t].imageView = white_tex.view; ii[t].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -2174,9 +2300,26 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         uint32_t mode = (prog >> (t * 5)) & 31;
         if (!(KREG(K_TEX_CONTROL0(t)) & 0x40000000u) || mode == 0) continue;
         if (mode == 4) { u->tmode[t] = 3; continue; }
+        if (mode == 3) {   /* CUBE_MAP */
+            VkImageView cv = (KREG(K_TEX_FORMAT(t)) & 4) ? get_cube(t) : 0;
+            if (!cv) continue;
+            ii[4 + t].imageView = cv;
+            ii[4 + t].sampler = get_sampler(t, 0);
+            u->tmode[t] = 5;
+            continue;
+        }
         /* mode 2 (3D projective) on a depth format = shadow map; volume textures are not supported yet */
         int depth_fmt_tex = tex_format((KREG(K_TEX_FORMAT(t)) >> 8) & 0xFF).kind == TF_DEPTH;
-        if (mode != 1 && !(mode == 2 && depth_fmt_tex)) {
+        /* 6 BUMPENVMAP, 7 BUMPENVMAP_LUMINANCE: a 2D fetch offset by the previous stage's du/dv texel (the squad's
+         * fixed-function material multiplies by it: unimplemented, the characters were black) */
+        int bump = (mode == 6 || mode == 7) && t > 0;
+        if (bump) {
+            for (int k = 0; k < 4; k++) u->bump[t][k] = kf(0x1B28 + t * 0x40 + k * 4);
+            u->bumpl[t][0] = kf(0x1B38 + t * 0x40); u->bumpl[t][1] = kf(0x1B3C + t * 0x40);
+            int pk = tex_format((KREG(K_TEX_FORMAT(t - 1)) >> 8) & 0xFF).kind;
+            u->bumpl[t][2] = pk == TF_R6G5B5 ? 1.f : 2.f;
+        }
+        if (mode != 1 && !bump && !(mode == 2 && depth_fmt_tex)) {
             static uint32_t warned;
             if (!(warned & (1u << mode))) { warned |= 1u << mode; LOG("[gpu] shader stage mode %u not implemented\n", mode); }
             continue;
@@ -2187,7 +2330,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         if (!view) continue;
         ii[t].imageView = view;
         ii[t].sampler = zmax > 0 ? depth_sampler : get_sampler(t, rect);
-        u->tmode[t] = zmax > 0 ? 4 : rect ? 2 : 1;
+        u->tmode[t] = zmax > 0 ? 4 : bump ? mode : rect ? 2 : 1;   /* 6/7: bump (normalized coordinates only) */
         u->tsz[t][0] = 1.0f / tw; u->tsz[t][1] = 1.0f / th;
         if (zmax > 0) {   /* shadow compare: tsz.z = 1/zmax (texcoord z is in Z-buffer units), tsz.w = compare func,
                            * + 8 when the stage's mag filter is linear: the NV2A then filters the 2x2 compare results
@@ -2304,7 +2447,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
      * img_destroy_later keeps it until the frame is done. */
     VkDescriptorSet set = 0;
     VkDeviceSize vrange = vsize;
-    static struct { uint32_t serial; VkDescriptorSet set; VkDescriptorImageInfo ii[4]; } dcache[256], *dc;
+    static struct { uint32_t serial; VkDescriptorSet set; VkDescriptorImageInfo ii[8]; } dcache[256], *dc;
     dc = &dcache[XXH3_64bits(ii, sizeof ii) & 255];
     if (!opt_off() && vrange <= VTX_PAD && dc->serial == pool_serial && dc->set && !memcmp(dc->ii, ii, sizeof ii)) set = dc->set;
     else {
@@ -2315,13 +2458,13 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
             return;
         }
         VkDescriptorBufferInfo ub = {f->ubo.buf, 0, sizeof(DrawUBO)}, sb = {f->vtx.buf, 0, vrange <= VTX_PAD ? VTX_PAD : vrange};
-        VkWriteDescriptorSet w[6];
+        VkWriteDescriptorSet w[10];
         memset(w, 0, sizeof w);
-        for (int i = 0; i < 6; i++) { w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstSet = set; w[i].dstBinding = i; w[i].descriptorCount = 1; }
+        for (int i = 0; i < 10; i++) { w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstSet = set; w[i].dstBinding = i; w[i].descriptorCount = 1; }
         w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; w[0].pBufferInfo = &ub;
         w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC; w[1].pBufferInfo = &sb;
-        for (int t = 0; t < 4; t++) { w[2 + t].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2 + t].pImageInfo = &ii[t]; }
-        vkUpdateDescriptorSets(dev, 6, w, 0, 0);
+        for (int t = 0; t < 8; t++) { w[2 + t].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2 + t].pImageInfo = &ii[t]; }
+        vkUpdateDescriptorSets(dev, 10, w, 0, 0);
         if (vrange <= VTX_PAD) { dc->serial = pool_serial; dc->set = set; memcpy(dc->ii, ii, sizeof ii); }
     }
 

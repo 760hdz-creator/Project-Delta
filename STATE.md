@@ -163,13 +163,15 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   README (with Legal, antivirus note, Contents) gets written when the repo is created.
 - Next: continue through Geo_01a (dismiss hints with A), missed-target loop, unsupported texture formats 0x27/0x28.
 
-## Black characters: cube maps (2026-12-07 ~1:30 PM, in progress)
-- Squad / Kaminoans render as black silhouettes. RC_DBGCOLOR=2 shows their textures load fine. Their draws (e.g.
-  capture #91, 4266 verts, vertex program) use shader program 0x18C21: stages 0/1 2D, stages 2/3 mode 3 = CUBE_MAP
-  (format word bit 2 set). gpu_vulkan.c skips cube stages ("cube map textures not supported yet", white texture,
-  tmode 0), so the combiner lighting (normalization / environment cube) gives black.
-- Plan: cube textures (6 faces, each face = mip chain, swizzled; face size = w*h*bpp aligned per face as xemu
-  pgraph texture layer stride), VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VIEW_TYPE_CUBE, samplerCube bindings for the 4
-  stages (descriptor set layout + nv2a.frag), tmode 5 = cube: sample with texcoord .xyz (s,t,r).
+## Black characters: FIXED (2026-12-07 5:40 AM)
+- Cause: the squad is fixed-function (mode 0, 4 combiner stages, shader program 0x38421): stage 3 = mode 7
+  BUMPENVMAP_LUMINANCE (stage 2 = L6V5U5 bump map, fmt 0x27). The mode was unimplemented (stage off = black) and the
+  combiner does r0 = r0 * t3 -> black. Now: bump_tex() in nv2a.frag (modes 6/7; du = blue, dv = green, L = red,
+  signed from the unsigned decode, 5-bit or 8-bit), matrix 0x1B28+, scale 0x1B38, offset 0x1B3C per stage
+  (DrawUBO.bump / bumpl, also declared in nv2a.vert's block).
+- Also added: cube maps (shader mode 3, format bit 2): get_cube() (6 faces, 128-byte aligned, own 64-entry cache),
+  samplerCube bindings 6..9, tmode 5. The walls' 6-stage lighting uses a 64x64 normalization cube.
+- Debug: RC_DBGCOLOR=12 = stripes t1, t2, t3, v0, v1, texcoord-2 direction on draws with 5+ combiner stages.
 - Capture tools: RC_CAPTURE=<frame> -> out/capture.log (+ shot_N+1 normal, shot_N+2 draw ids: R = id & 255,
-  G = id >> 8); RC_DBGCOLOR=2 stage-0 texels. Hangar frame ~8700 with the New Game script.
+  G = id >> 8); RC_DBGCOLOR=2 stage-0 texels. Hangar frame ~8700 with the New Game script. The final frame is a
+  full-screen composite (draw ~#169) of an offscreen scene, so the id frame shows only that draw.

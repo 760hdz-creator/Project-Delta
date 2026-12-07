@@ -15,9 +15,12 @@ layout(std140, set = 0, binding = 0) uniform Draw {
     vec4 fogc;             // fog color rgb
     vec4 alpha;            // ref (0..255), func (0..7), test enable, output alpha scale
     vec4 tsz[4];           // 1/w, 1/h of linear (rect) textures
-    uvec4 tmode;           // per stage: 0 none, 1 2D, 2 2D rect (unnormalized coords), 3 pass-through, 4 shadow map
+    uvec4 tmode;           // per stage: 0 none, 1 2D, 2 2D rect (unnormalized coords), 3 pass-through, 4 shadow map, 5 cube,
+                           // 6 bump env map, 7 bump env map + luminance
     vec4 sfac[2];          // final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR)
     vec4 fogp;             // fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs
+    vec4 bump[4];          // per stage: bump environment matrix m00 m01 m10 m11
+    vec4 bumpl[4];         // per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit)
     // vertex-stage data follows (see nv2a.vert)
 } D;
 
@@ -41,6 +44,10 @@ layout(set = 0, binding = 2) uniform sampler2D tex0;
 layout(set = 0, binding = 3) uniform sampler2D tex1;
 layout(set = 0, binding = 4) uniform sampler2D tex2;
 layout(set = 0, binding = 5) uniform sampler2D tex3;
+layout(set = 0, binding = 6) uniform samplerCube cube0;
+layout(set = 0, binding = 7) uniform samplerCube cube1;
+layout(set = 0, binding = 8) uniform samplerCube cube2;
+layout(set = 0, binding = 9) uniform samplerCube cube3;
 
 layout(location = 0) in vec4 i_d0;
 layout(location = 1) in vec4 i_d1;
@@ -66,6 +73,11 @@ bool shadow_cmp(int f, float d, float r) {
 vec4 stage_tex(int s, uint m, vec4 tc) {
     if (m == 0u) return vec4(0.0, 0.0, 0.0, 1.0);   // stage off: opaque black (alpha 0 made the alpha test drop walls whose texture is missing)
     if (m == 3u) return clamp(tc, 0.0, 1.0);
+    if (m == 5u) {   // cube map: direction = texcoord s, t, r (not projected)
+        vec3 dir = tc.xyz;
+        if (dot(dir, dir) == 0.0) dir = vec3(0.0, 0.0, 1.0);
+        return s == 0 ? texture(cube0, dir) : s == 1 ? texture(cube1, dir) : s == 2 ? texture(cube2, dir) : texture(cube3, dir);
+    }
     vec2 uv = tc.xy / (tc.w != 0.0 ? tc.w : 1.0);
     if (m == 2u || m == 4u) uv *= D.tsz[s].xy;
     vec4 t = s == 0 ? texture(tex0, uv) : s == 1 ? texture(tex1, uv) : s == 2 ? texture(tex2, uv) : texture(tex3, uv);
@@ -90,6 +102,25 @@ vec4 stage_tex(int s, uint m, vec4 tc) {
     vec4 lit;   // gather order: (u0,v1) (u1,v1) (u1,v0) (u0,v0)
     for (int i = 0; i < 4; i++) lit[i] = g[i] >= 1.0 || shadow_cmp(f, g[i], r) ? 1.0 : 0.0;
     return vec4(mix(mix(lit.w, lit.z, fr.x), mix(lit.x, lit.y, fr.x), fr.y));
+}
+
+// signed du/dv stored unsigned (gpu_vulkan.c decodes bump formats as plain color): 1 = 5-bit (L6V5U5), else 8-bit (V8U8)
+float bump_s(float x, float enc) {
+    if (enc < 1.5) { float u = floor(floor(x * 255.0 + 0.5) / 8.0); return (u >= 16.0 ? u - 32.0 : u) / 15.0; }
+    float v = floor(x * 255.0 + 0.5);
+    return (v >= 128.0 ? v - 256.0 : v) / 127.0;
+}
+
+// BUMPENVMAP (6) / BUMPENVMAP_LUMINANCE (7): 2D fetch at texcoord + matrix * (du, dv) of the previous stage's texel
+// (du = blue, dv = green, luminance = red; as xemu's dsdt = t.bg), the luminance variant scaled by L * scale + offset
+vec4 bump_tex(int s, uint m, vec4 tc, vec4 prev) {
+    if (m != 6u && m != 7u) return stage_tex(s, m, tc);
+    vec4 b = D.bump[s], l = D.bumpl[s];
+    vec2 d = vec2(bump_s(prev.b, l.z), bump_s(prev.g, l.z));
+    vec2 uv = tc.xy / (tc.w != 0.0 ? tc.w : 1.0) + vec2(b.x * d.x + b.z * d.y, b.y * d.x + b.w * d.y);
+    vec4 t = s == 1 ? texture(tex1, uv) : s == 2 ? texture(tex2, uv) : texture(tex3, uv);
+    if (m == 7u) t.rgb *= prev.r * l.x + l.y;
+    return t;
 }
 
 // input mapping (bits 7:5) of a combiner input byte; alpha_portion reads .b / .a instead of .rgb / .aaa
@@ -162,12 +193,13 @@ void stage(int st, uint ctl, uint ci, uint co, uint ai, uint ao) {
 
 void main() {
     bool sp = SPEC != 0u;
-    vec4 t0 = stage_tex(0, sp ? S_TM0 : D.tmode.x, i_t0), t1 = stage_tex(1, sp ? S_TM1 : D.tmode.y, i_t1);
+    vec4 t0 = stage_tex(0, sp ? S_TM0 : D.tmode.x, i_t0), t1 = bump_tex(1, sp ? S_TM1 : D.tmode.y, i_t1, t0);
     // point sprites (D.zr.w < 0): stage 3 texcoords are the position in the point (0..1; texels for linear textures)
     uint m3 = sp ? S_TM3 : D.tmode.w;
     vec4 tc3 = i_t3;
     if (D.zr.w < 0.0) tc3 = vec4(gl_PointCoord / (m3 == 2u || m3 == 4u ? D.tsz[3].xy : vec2(1.0)), 1.0, 1.0);   // as xemu pT3
-    vec4 t2 = stage_tex(2, sp ? S_TM2 : D.tmode.z, i_t2), t3 = stage_tex(3, m3, tc3);
+    vec4 t2 = bump_tex(2, sp ? S_TM2 : D.tmode.z, i_t2, t1);
+    vec4 t3 = bump_tex(3, m3, tc3, t2);
     uint ctl = sp ? S_CTL : D.comb[0].x;
     REG[0] = vec4(0.0); REG[1] = D.cfac[0]; REG[2] = D.cfac[8]; REG[3] = vec4(D.fogc.rgb, D.fogp.z != 0.0 ? i_fog : 1.0);   // fog disabled: factor 1 (no fog)
     REG[4] = i_d0; REG[5] = i_d1; REG[6] = vec4(0.0); REG[7] = vec4(0.0);
@@ -206,6 +238,11 @@ void main() {
     else if (D.mode.w == 2u) o = vec4(t0.rgb, 1.0);                     // RC_DBGCOLOR=2: stage 0 texel
     else if (D.mode.w == 3u) o = vec4(i_d0.rgb, 1.0);                   // RC_DBGCOLOR=3: diffuse
     else if (D.mode.w == 4u) o = vec4(REG[12].rgb, 1.0);                // RC_DBGCOLOR=4: r0 after the combiners
+    else if (D.mode.w == 12u) {   // RC_DBGCOLOR=12: 8-pixel stripes t1, t2, t3, v0, v1, texcoord 2 direction
+        int k = int(gl_FragCoord.y / 8.0) % 6;
+        o = vec4(k == 0 ? t1.rgb : k == 1 ? t2.rgb : k == 2 ? t3.rgb : k == 3 ? i_d0.rgb : k == 4 ? i_d1.rgb :
+                 normalize(i_t2.xyz + vec3(1e-6)) * 0.5 + 0.5, 1.0);
+    }
     else if (D.mode.w == 5u) o = vec4(o.rgb, 1.0);                      // RC_DBGCOLOR=5: final rgb, opaque
     else if (D.mode.w == 6u && g_shadow_dbg.x >= -0.5) o = vec4(fract(g_shadow_dbg.x * 16.0), g_shadow_dbg.y < 0.9999 ? 1.0 : 0.0, g_shadow_dbg.x > g_shadow_dbg.y ? 1.0 : 0.0, 1.0);
     else if (D.mode.w == 9u) o = g_shadow_raw.x > -0.5 || g_shadow_raw.y > -0.5 ?   // RC_DBGCOLOR=9: signed ref, stored, w>0
