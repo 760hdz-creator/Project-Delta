@@ -88,13 +88,13 @@ Early, but the game runs. Tested on Windows 11.
 
 <div align="center">
 
-![Kamino intro](docs/images/intro_kamino.jpg)
+![Kamino training facility](docs/images/intro_kamino.jpg)
 
-![Gunship on Kamino](docs/images/gunship.jpg)
+![Gunship in the Kamino hangar](docs/images/gunship.jpg)
 
-![Gunship briefing](docs/images/briefing.jpg)
+![Gunship over Geonosis](docs/images/briefing.jpg)
 
-![Delta Squad on Geonosis](docs/images/geonosis.jpg)
+![Delta Squad in a Geonosis canyon](docs/images/geonosis.jpg)
 
 </div>
 
@@ -136,11 +136,28 @@ The import (`tools/texpack.py`) reads the PC texture packages and the Xbox ones 
 package and name, and keeps the pack's high-resolution images. In the game, each Xbox texture is swapped for its
 pack version as it loads. About 750 textures are covered: weapons, HUD, characters, Geonosis, Kamino and more.
 
+### Xbox textures and the HD texture pack
+
+The game's own Xbox textures are on the left and the HD texture pack is on the right. Both sides show the same build,
+level and moment; only the pack is switched on. The yellow boxes mark what changed, and the numbers match the notes
+under each picture.
+
+**Geonosis, first level.** The pack replaces the Geonosis rock and sand: the cliffs get clean sandstone instead of
+the noisy grey-brown Xbox rock, and the ground turns orange sand.
+
+![Geonosis: Xbox textures and HD texture pack](docs/images/cmp_hd_geonosis1.jpg)
+
+**Geonosis canyon.** Same change on the canyon walls, rock spires and ground. The squad moves on its own, so they
+stand in different places on the two sides.
+
+![Geonosis canyon: Xbox textures and HD texture pack](docs/images/cmp_hd_canyon.jpg)
+
+**Kashyyyk.** The DC-17m rifle you hold in every level gets the pack's detailed metal, panel lines and wear. The
+walls and doors in this room look the same in both: the pack does not change every texture.
+
+![Kashyyyk: Xbox textures and HD texture pack](docs/images/cmp_hd_rifle.jpg)
+
 <div align="center">
-
-![Without and with the texture pack](docs/images/texture_pack.jpg)
-
-*Geonosis without (left) and with (right) the texture pack.*
 
 ![Launcher: texture pack](docs/images/launcher_mods.jpg)
 
