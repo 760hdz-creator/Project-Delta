@@ -30,11 +30,13 @@ layout(std140, set = 0, binding = 0) uniform Draw {
     uvec4 tgen;            // texgen per stage, a byte per s/t/r/q: 0 off, 4 normal map, 5 reflection map
     uvec4 lctl;            // fixed-function lighting: x on, y color material (2 bits: emission, ambient, diffuse, specular
                            // source: 0 material, 1 vertex diffuse, 2 vertex specular), z light types (2 bits each), w normalize
+    vec4 tplane[16];       // texgen planes [stage * 4 + s/t/r/q] (eye / object linear)
     vec4 pparm[2];         // fixed function: point attenuation (SET_POINT_PARAMS); vertex program: [1].x = 1 size from oPts; 0 when off
     // only uploaded for lit draws
     vec4 lamb;             // scene ambient (times material), material alpha
     vec4 lemi;             // material emission
     vec4 lgt[32];          // per light: ambient; diffuse, range; direction (infinite) or eye-space position; attenuation
+    vec4 lspot[16];        // per light: spot falloff L, M, N; spot direction xyz, w
     // last: only uploaded for vertex-program draws (mode 2), garbage otherwise
     uvec4 prog[136];       // instruction slots (dword 0 unused)
     vec4 cst[192];         // vertex program constants
@@ -163,6 +165,7 @@ void run_program() {
 }
 
 vec3 g_en, g_refl;
+vec4 g_ep, g_op;   // eye-space and object-space position (texgen)
 
 // NV2A fixed-function lighting (as xemu's vsh-ff: the driver has multiplied material colors into the lights unless the
 // color material sources are vertex colors). Specular and spot cones are not modeled (gpu_vulkan.c logs them).
@@ -186,6 +189,17 @@ vec4 lighting(vec3 n, vec3 e, vec4 d, vec4 s) {
             vec3 k = D.lgt[i * 4 + 3].xyz;
             float q = k.x + k.y * r + k.z * r * r;
             att = q > 0.0 ? 1.0 / q : 1.0;
+            if (t == 3u) {   // spot (xemu vsh-ff): s = dir . VP + w, factor (s + L) / (M s + N)
+                vec4 sd = D.lspot[i * 2 + 1];
+                vec3 fo = D.lspot[i * 2].xyz;
+                float sp = dot(sd.xyz, r > 0.0 ? l / r : l) + sd.w;
+                if (sp <= 0.0) att = 0.0;
+                else if (sp < 1.0) {
+                    float f = 0.0, den = fo.y * sp + fo.z;
+                    if (sp > -fo.x) f = den == 0.0 ? 1.0 : den > 0.0 ? clamp((sp + fo.x) / den, 0.0, 1.0) : 0.0;
+                    att *= f;
+                }
+            }
         }
         float nl = dot(l, l) > 0.0 ? max(0.0, dot(n, normalize(l))) : 0.0;
         c += (as == 0u ? vec3(1.0) : av) * D.lgt[i * 4].rgb * att;
@@ -202,6 +216,12 @@ vec4 texgen(int s, vec4 t) {
     for (int c = 0; c < 4; c++) {
         uint m = (g >> uint(c * 8)) & 255u;
         if (m == 5u && c < 3) t[c] = g_refl[c];
+        else if (m == 1u) t[c] = dot(D.tplane[s * 4 + c], g_ep);
+        else if (m == 2u) t[c] = dot(D.tplane[s * 4 + c], g_op);
+        else if (m == 3u && c < 2) {   // sphere map
+            float im = 1.0 / (2.0 * length(g_refl + vec3(0.0, 0.0, 1.0)));
+            t[c] = g_refl[c] * im + 0.5;
+        }
         else if (m == 4u && c < 3) t[c] = g_en[c];
     }
     return t;
@@ -238,6 +258,7 @@ void main() {
         if ((D.tgen.x | D.tgen.y | D.tgen.z | D.tgen.w | D.lctl.x) != 0u) {
             // eye-space position and normal (normal through the inverse model-view, as D3D/xemu), GL reflection map
             vec4 ep = vec4(dot(D.mv[0], p), dot(D.mv[1], p), dot(D.mv[2], p), dot(D.mv[3], p));
+            g_ep = ep; g_op = p;
             vec4 n4 = vec4(V(2).xyz, 0.0);
             vec3 en = vec3(dot(D.imv[0], n4), dot(D.imv[1], n4), dot(D.imv[2], n4));
             g_en = dot(en, en) > 0.0 ? normalize(en) : en;

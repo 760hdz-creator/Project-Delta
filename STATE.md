@@ -178,3 +178,14 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Capture tools: RC_CAPTURE=<frame> -> out/capture.log (+ shot_N+1 normal, shot_N+2 draw ids: R = id & 255,
   G = id >> 8); RC_DBGCOLOR=2 stage-0 texels. Hangar frame ~8700 with the New Game script. The final frame is a
   full-screen composite (draw ~#169) of an offscreen scene, so the id frame shows only that draw.
+
+## Spot lights + texgen (2026-12-07 ~6:40 AM)
+- Fixed-function spot cones (xemu vsh-ff formula: s = dir . VP + w, factor (s + L) / (M s + N); falloff L+0x40,
+  direction L+0x4C; DrawUBO.lspot). The Geo_01Briefing gunship interior was near-black, now lit.
+- Texgen eye linear (0x2400), object linear (0x2401), sphere map (0x2402); planes 0x840 + stage*64 + coord*16
+  (DrawUBO.tplane, before lamb so unlit draws get them).
+- Geo run script (reaches Geo_01a gameplay, "Use Bacta to heal" at ~6 min, busy ~5 ms):
+  RC_INPUT=<New Game keys>,130:LUP:4,140:RT:1,150:LLEFT:3,160:LUP:6,175:A:0.6,190:RT:2,200:LUP:8,215:LRIGHT:3,
+  225:LUP:8,330:A:0.6,345:A:0.6,360:A:0.6,375:A:0.6,400:LUP:6,420:A:0.6,440:LUP:8,460:A:0.6,480:LUP:8,500:A:0.6
+  (the player ends up facing a rock wall; real navigation needs a smarter script).
+- Next: NtSetInformationFile class 19 (spams the log), THUG leftovers cleanup, delta.rc icon, remotes (waiting on user).

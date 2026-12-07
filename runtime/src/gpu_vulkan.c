@@ -1610,8 +1610,10 @@ typedef struct {
     uint32_t tgen[4];            /* texgen per stage, 8 bits per s/t/r/q: 0 off, 4 normal map, 5 reflection map */
     uint32_t lctl[4];            /* fixed-function lighting: on, color material, light types, normalize */
     float pparm[2][4];           /* fixed-function point attenuation (SET_POINT_PARAMS) when enabled, else all 0 */
+    float tplane[16][4];         /* texgen planes, [stage * 4 + s/t/r/q] (eye / object linear) */
     float lamb[4], lemi[4];      /* from here to prog only for lit draws: the others upload DRAW_UNLIT bytes */
     float lgt[32][4];            /* per light: ambient; diffuse, range; direction or position; attenuation */
+    float lspot[16][4];          /* per light: spot falloff L, M, N; spot direction xyz, w */
     uint32_t prog[136][4];       /* from here on only for vertex-program draws: the others upload DRAW_HEAD bytes */
     float cst[192][4];
 } DrawUBO;
@@ -2252,7 +2254,12 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
             uint32_t g = KREG(K_TEXGEN(st, c)), code = 0;
             if (g == 0x8512) code = 5;
             else if (g == 0x8511) code = 4;
+            else if (g == 0x2400) code = 1;   /* eye linear */
+            else if (g == 0x2401) code = 2;   /* object linear */
+            else if (g == 0x2402 && c < 2) code = 3;   /* sphere map */
             else if (g) { static uint32_t seen; if (!(seen & (1u << (g & 31)))) { seen |= 1u << (g & 31); LOG("[gpu] texgen mode %X not implemented\n", g); } }
+            if (code == 1 || code == 2)
+                for (int k = 0; k < 4; k++) u->tplane[st * 4 + c][k] = kf(0x840 + st * 64 + c * 16 + k * 4);
             u->tgen[st] |= code << (c * 8);
         }
     }
@@ -2270,7 +2277,11 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
                 u->lgt[i * 4 + 2][k] = kf(L + (t == 1 ? 0x34 : 0x5C) + k * 4); u->lgt[i * 4 + 3][k] = kf(L + 0x68 + k * 4);
             }
             u->lgt[i * 4 + 1][3] = kf(L + 0x24);
-            if (t == 3 && !(seen & 1)) { seen |= 1; LOG("[gpu] spot light cones not implemented\n"); }
+            if (t == 3)   /* spot: falloff (L, M, N), direction (xyz, w) as xemu's vsh-ff */
+                for (uint32_t k = 0; k < 4; k++) {
+                    u->lspot[i * 2][k] = k < 3 ? kf(L + 0x40 + k * 4) : 0;
+                    u->lspot[i * 2 + 1][k] = kf(L + 0x4C + k * 4);
+                }
             if ((KREG(0x3B8) & 1) && (kf(L + 0x18) != 0 || kf(L + 0x1C) != 0 || kf(L + 0x20) != 0) && !(seen & 2)) {
                 seen |= 2; LOG("[gpu] fixed-function specular light not implemented\n");
             }
