@@ -1,4 +1,4 @@
-/* DSOUND (XDK 5659) HLE at the C-API level (ported from Project Gauntlet's XDK 4242 version).
+/* DSOUND (XDK 5849) HLE at the C-API level (ported from Project Underground's XDK 5659 version).
  *
  * The game calls DSOUND only through the C wrappers listed in recomp/hle.txt (IDirectSound_*,
  * IDirectSoundBuffer_*, DirectSoundCreate*, DirectSoundDoWork) and through the vtable of the
@@ -76,7 +76,9 @@ enum { MIX_NONE, MIX_SFX, MIX_VOICE, MIX_MUSIC };
 typedef struct {
     uint32_t guest;              /* object address the guest holds */
     Fmt fmt;
-    uint32_t data, bytes;        /* guest audio data */
+    uint32_t data, bytes;        /* guest audio data the mixer plays: the play region of src */
+    uint32_t src, srcbytes;      /* SetBufferData / created buffer */
+    uint32_t pr_start, pr_len;   /* SetPlayRegion (bytes; len 0 = to the end) */
     uint32_t owned;              /* buffer we allocated at create (freed on Release); 0 if none */
     uint32_t freq;               /* 0 = fmt.rate */
     Levels lv;
@@ -404,6 +406,10 @@ volatile int g_audio_hold;   /* in-game menu open: output silence, voices and st
 static void mix(int16_t *dst, int n) {
     static float acc[2 * OUT_FRAMES];
     if (g_audio_hold) { memset(dst, 0, (size_t)n * 4); return; }
+    /* APU sample counter (DirectSoundGetSampleTime reads it directly; XMV paces video by it): 48 kHz frames mixed */
+    static uint32_t apu_time;
+    apu_time += (uint32_t)n;
+    WR32(0xFE80200Cu, apu_time);
     memset(acc, 0, sizeof(float) * 2 * n);
     EnterCriticalSection(&g_lock);
     for (int i = 0; i < g_nvoices; i++)
@@ -547,6 +553,7 @@ static void stream_complete_head(X86Context *c, Stream *s, uint32_t status) {
     s->qn--;
     uint32_t cb = s->callback, cctx = s->context;
     LeaveCriticalSection(&g_lock);
+    if (dslog()) LOG("[dsound] stream %08X packet done %X size %X cb %08X\n", s->guest, status, p.size, cb);
     if (p.pdone) WR32(p.pdone, status == XMEDIAPACKET_STATUS_SUCCESS ? p.size : 0);
     if (p.pstat) WR32(p.pstat, status);
     if (p.evh) { uint32_t ev = handle_object(p.evh); if (ev) WR32(ev + 4, 1); }
@@ -613,6 +620,7 @@ int dsound_vcall(X86Context *c, uint32_t va) {
         if (pk) {
             uint32_t buf = RD32(pk), size = RD32(pk + 4), pdone = RD32(pk + 8), pstat = RD32(pk + 12);
             uint32_t evh = RD32(pk + 16), pctx = RD32(pk + 24);
+            if (dslog()) LOG("[dsound] stream %08X Process buf %08X size %X ev %X\n", s->guest, buf, size, evh);
             if (s->qn == STREAM_QUEUE) stream_complete_head(c, s, XMEDIAPACKET_STATUS_SUCCESS);   /* cannot happen */
             EnterCriticalSection(&g_lock);
             if (s->adpcm) {   /* 36-byte blocks per channel -> 64 s16 frames */
@@ -669,13 +677,20 @@ static uint32_t create_buffer(uint32_t d) {
     v->lv.headroom = DSBHEADROOM_DEFAULT_;
     v->lv.kind = MIX_SFX;
     levels_mix_bins(&v->lv, RD32(d + 16), (flags & 0x10) != 0);
-    if (bytes) { v->data = v->owned = mem_alloc(bytes, 16); v->bytes = bytes; }
+    if (bytes) { v->src = v->data = v->owned = mem_alloc(bytes, 16); v->srcbytes = v->bytes = bytes; }
     if (slot == g_nvoices) g_nvoices++;
     LeaveCriticalSection(&g_lock);
     if (g_log_kernel || g_nvoices <= 4)
         LOG("[dsound] CreateSoundBuffer flags %X bytes %X fmt %X ch %u rate %u bits %u -> %08X\n", flags, bytes,
             v->fmt.tag, v->fmt.channels, v->fmt.rate, v->fmt.bits, v->guest);
     return v->guest;
+}
+
+/* Xbox ADPCM sources are decoded to s16 PCM in Process */
+static void stream_format(Stream *s, uint32_t wfx) {
+    read_fmt(wfx, &s->fmt);
+    s->adpcm = s->fmt.tag == WAVE_FORMAT_XBOX_ADPCM;
+    if (s->adpcm) { s->fmt.tag = WAVE_FORMAT_PCM_; s->fmt.bits = 16; s->fmt.block_align = (uint16_t)(2 * s->fmt.channels); }
 }
 
 static uint32_t create_stream(uint32_t d) {
@@ -692,15 +707,11 @@ static uint32_t create_stream(uint32_t d) {
     s->fifo = malloc(FIFO_BYTES);
     s->callback = RD32(d + 12);
     s->context = RD32(d + 16);
-    read_fmt(wfx, &s->fmt);
+    stream_format(s, wfx);
     s->maxpk = maxpk;
     s->lv.headroom = DSBHEADROOM_DEFAULT_;
     s->lv.kind = s->fmt.channels == 2 ? MIX_MUSIC : MIX_VOICE;
     levels_mix_bins(&s->lv, RD32(d + 20), 0);
-    if (s->fmt.tag == WAVE_FORMAT_XBOX_ADPCM) {   /* decoded to s16 PCM in Process */
-        s->adpcm = 1;
-        s->fmt.tag = WAVE_FORMAT_PCM_; s->fmt.bits = 16; s->fmt.block_align = (uint16_t)(2 * s->fmt.channels);
-    }
     if (slot == g_nstreams) g_nstreams++;
     LeaveCriticalSection(&g_lock);
     LOG("[dsound] CreateStream flags %X packets %u fmt %X ch %u rate %u bits %u cb %08X -> %08X\n", flags, maxpk,
@@ -708,19 +719,63 @@ static uint32_t create_stream(uint32_t d) {
     return s->guest;
 }
 
+/* play region of src -> data/bytes */
+static void voice_region(Voice *v) {
+    uint32_t st = v->pr_start < v->srcbytes ? v->pr_start : 0;
+    uint32_t n = v->srcbytes - st;
+    if (v->pr_len && v->pr_len < n) n = v->pr_len;
+    v->data = v->src + st;
+    v->bytes = n;
+    v->adpcm_block = -1;
+    if (v->pos >= fmt_frames(&v->fmt, v->bytes)) v->pos = 0;
+}
+
+/* LPDSEFFECTIMAGEDESC for XAudioDownloadEffectsImage: no DSP. Effect maps point at zeroed scratch memory so a game
+ * that writes effect state (SetEffectData is a no-op) writes somewhere harmless. */
+static uint32_t effect_desc(void) {
+    static uint32_t desc;
+    if (desc) return desc;
+    enum { NFX = 32 };
+    desc = mem_alloc(8 + 32 * NFX, 16);
+    uint32_t scratch = mem_alloc(0x1000 * NFX, 16);
+    WR32(desc, NFX);
+    WR32(desc + 4, 0);
+    for (int i = 0; i < NFX; i++) {   /* DSEFFECTMAP: code, size, state, size, ymem, size, scratch, size */
+        uint32_t m = desc + 8 + 32 * i, a = scratch + 0x1000 * i;
+        WR32(m, a); WR32(m + 4, 0x400); WR32(m + 8, a + 0x400); WR32(m + 12, 0x400);
+        WR32(m + 16, a + 0x800); WR32(m + 20, 0x400); WR32(m + 24, a + 0xC00); WR32(m + 28, 0x400);
+    }
+    return desc;
+}
+
+/* DSVOICEPROPS (dwMixBinCount, MixBinVolumePairs[8], lPitch, lI3DL2DirectVolume, lI3DL2RoomVolume) */
+static void voice_props(uint32_t p, const Levels *lv, int32_t pitch) {
+    if (!p) return;
+    for (int i = 0; i < 20; i++) WR32(p + 4 * i, 0);
+    WR32(p, (uint32_t)lv->nbins);
+    for (int i = 0; i < lv->nbins && i < DSMIXBINS_MAX; i++) {
+        WR32(p + 4 + 8 * i, lv->bins[i]);
+        WR32(p + 8 + 8 * i, (uint32_t)lv->bin_vol[lv->bins[i] & 31]);
+    }
+    WR32(p + 68, (uint32_t)pitch);
+}
+
+static uint32_t pitch_to_freq(int32_t pitch) { return (uint32_t)(48000.0 * exp2((double)pitch / 4096.0) + 0.5); }
+
+/* Entry points: the C wrappers other sections call (tools/ds_map.py; argument counts from each wrapper's ret). */
 int dsound_hle(X86Context *c, uint32_t va) {
     switch (va) {
-    case 0x1C087D: /* HRESULT DirectSoundCreate(LPGUID, LPDIRECTSOUND *, LPUNKNOWN) */
+    case 0x32A502: /* HRESULT DirectSoundCreate(LPGUID, LPDIRECTSOUND *, LPUNKNOWN) */
         dsound_init();
         if (!g_ds_obj) g_ds_obj = mem_alloc(16, 16);
-        WR32(ARG(1), g_ds_obj);
+        if (ARG(1)) WR32(ARG(1), g_ds_obj);
         LOG("[dsound] DirectSoundCreate -> %08X\n", g_ds_obj);
         ret_std(c, 3, 0);
         return 1;
-    case 0x1BE541: /* ULONG IDirectSound_Release(this) */
+    case 0x3273CA: /* ULONG IDirectSound_Release(this) */
         ret_std(c, 1, 1);
         return 1;
-    case 0x1BE55C: { /* ULONG IDirectSoundBuffer_Release(this): the game never calls AddRef, so this frees */
+    case 0x3273E0: { /* ULONG IDirectSoundBuffer_Release(this): XACT never AddRefs, so this frees */
         EnterCriticalSection(&g_lock);
         for (int i = 0; i < g_nvoices; i++) {
             Voice *v = &g_voices[i];
@@ -734,52 +789,81 @@ int dsound_hle(X86Context *c, uint32_t va) {
         ret_std(c, 1, 0);
         return 1;
     }
-    case 0x1BF5E8: /* VOID DirectSoundDoWork(void): stream packets the mixer has played complete here */
+    case 0x3273F6: /* VOID DirectSoundUse{Full,Light}HRTF[4Channel](void) */
+        c->esp += 4;
+        return 1;
+    case 0x327415: { /* LONG XAudioCalculatePitch(DWORD dwFrequency): 4096 * log2(f / 48000) */
+        uint32_t f = ARG(0);
+        int32_t p = f ? (int32_t)lround(4096.0 * log2((double)f / 48000.0)) : -0x10000;
+        ret_std(c, 1, (uint32_t)p);
+        return 1;
+    }
+    case 0x328C85: /* VOID DirectSoundDoWork(void): stream packets the mixer has played complete here */
         streams_poll(c);
         c->esp += 4;
         return 1;
-    case 0x1BF482: { /* HRESULT IDirectSound_DownloadEffectsImage(this, LPCVOID image, DWORD size,
-                      *   LPCDSEFFECTIMAGELOC, LPDSEFFECTIMAGEDESC *): no DSP; an empty image description */
-        static uint32_t desc;
-        if (!desc) desc = mem_alloc(64, 16);
-        if (ARG(4)) WR32(ARG(4), desc);
-        ret_std(c, 5, 0);
+    case 0x328CAE: /* HRESULT XAudioDownloadEffectsImage(LPCSTR, LPCDSEFFECTIMAGELOC, DWORD, LPDSEFFECTIMAGEDESC *) */
+        if (ARG(3)) WR32(ARG(3), effect_desc());
+        LOG("[dsound] XAudioDownloadEffectsImage: no DSP, empty image\n");
+        ret_std(c, 4, 0);
         return 1;
-    }
-    case 0x1C06B7: /* HRESULT IDirectSound_SetI3DL2Listener(this, LPCDSI3DL2LISTENER, DWORD apply): no reverb */
+    case 0x3289FB: /* HRESULT IDirectSound_SetEffectData(this, DWORD effect, DWORD offset, LPCVOID, DWORD, DWORD) */
+        ret_std(c, 6, 0);
+        return 1;
+    case 0x328A25: /* HRESULT IDirectSound_SetMixBinHeadroom(this, DWORD bin, DWORD headroom) */
+    case 0x32A2F4: /* HRESULT IDirectSound_SetDopplerFactor(this, FLOAT, DWORD apply) */
+    case 0x32A318: /* HRESULT IDirectSound_SetRolloffFactor(this, FLOAT, DWORD apply) */
+    case 0x32A33C: /* HRESULT IDirectSound_SetI3DL2Listener(this, LPCDSI3DL2LISTENER, DWORD apply): no reverb */
         ret_std(c, 3, 0);
         return 1;
-    case 0x1C0693: /* HRESULT IDirectSound_CreateSoundBuffer(this, LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER *, LPUNKNOWN) */
+    case 0x328A45: /* HRESULT IDirectSound_SynchPlayback(this) */
+    case 0x329F86: /* HRESULT IDirectSound_CommitDeferredSettings(this) */
+        ret_std(c, 1, 0);
+        return 1;
+    case 0x32A2AC: /* HRESULT IDirectSound_CreateSoundBuffer(this, LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER *, LPUNKNOWN) */
         dsound_init();
         WR32(ARG(2), create_buffer(ARG(1)));
         ret_std(c, 4, 0);
         return 1;
-    case 0x1C08C4: /* HRESULT DirectSoundCreateBuffer(LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER *) */
+    case 0x32A2D0: /* HRESULT IDirectSound_CreateSoundStream(this, LPCDSSTREAMDESC, LPDIRECTSOUNDSTREAM *, LPUNKNOWN) */
         dsound_init();
-        WR32(ARG(1), create_buffer(ARG(0)));
-        ret_std(c, 2, 0);
+        WR32(ARG(2), create_stream(ARG(1)));
+        ret_std(c, 4, 0);
         return 1;
-    case 0x1C091B: /* HRESULT DirectSoundCreateStream(LPCDSSTREAMDESC, LPDIRECTSOUNDSTREAM *) */
+    case 0x32A549: /* HRESULT DirectSoundCreateStream(LPCDSSTREAMDESC, LPDIRECTSOUNDSTREAM *) */
         dsound_init();
         WR32(ARG(1), create_stream(ARG(0)));
         ret_std(c, 2, 0);
         return 1;
-    case 0x1BF5C1: case 0x1BF5C6: case 0x1BF5CB: case 0x1BF5D0: {
+    }
+
+    /* IDirectSoundStream_* (bare jmp wrappers: `this` is the stream) */
+    switch (va) {
+    case 0x328C2D: case 0x328C32: case 0x328C37: case 0x328C3C: case 0x328C41: case 0x328C46: case 0x328C4B:
+    case 0x328C50: case 0x328C55: case 0x328C6D: case 0x328C72: case 0x328C77: case 0x329440: case 0x329445:
+    case 0x329AA5: {
         Stream *s = stream_of(ARG(0));
-        if (!s) rt_fatal("DSOUND: stream call %X on unknown object %08X", va, ARG(0));
-        if (dslog() && va != 0x1BF5C6) LOG("[dsound] %06X(%08X, %08X)\n", va, ARG(0), ARG(1));
-        if (dslog() && va == 0x1BF5C6) {
-            char t[256];
-            LOG("[dsound] %06X(%08X)%s\n", va, ARG(0), mixbins_text(ARG(1), t, sizeof t));
-        }
+        if (!s) rt_fatal("DSOUND: stream call %X on unknown object %08X (return %08X)", va, ARG(0), RD32(c->esp));
+        if (dslog()) LOG("[dsound] stream %06X(%08X, %08X)\n", va, ARG(0), ARG(1));
+        int nargs = va == 0x328C55 ? 4 : 2;
         EnterCriticalSection(&g_lock);
-        int nargs = 2;
-        if (va == 0x1BF5C1) { s->lv.volume = (int32_t)ARG(1); levels_update(&s->lv); }   /* SetVolume(this, LONG) */
-        else if (va == 0x1BF5C6) levels_bin_volumes(&s->lv, ARG(1));   /* SetMixBinVolumes(this, LPCDSMIXBINS) */
-        else if (va == 0x1BF5CB) s->paused = (ARG(1) & 1) != 0;   /* IDirectSoundStream_Pause(this, DWORD) */
-        else if (va == 0x1BF5D0) nargs = 4;                       /* FlushEx(this, REFERENCE_TIME, DWORD flags) */
+        switch (va) {
+        case 0x328C2D: s->lv.volume = (int32_t)ARG(1); levels_update(&s->lv); break;      /* SetVolume */
+        case 0x328C46: s->lv.headroom = (int32_t)ARG(1); levels_update(&s->lv); break;    /* SetHeadroom */
+        case 0x328C4B: levels_bin_volumes(&s->lv, ARG(1)); break;                         /* SetMixBinVolumes */
+        case 0x329445: levels_mix_bins(&s->lv, ARG(1), 0); break;                         /* SetMixBins */
+        case 0x328C50: s->paused = (ARG(1) & 1) != 0; break;                              /* Pause(DWORD) */
+        case 0x328C6D: voice_props(ARG(1), &s->lv, 0); break;                             /* GetVoiceProperties */
+        case 0x329AA5:                                                                    /* SetFormat(LPCWAVEFORMATEX) */
+            stream_format(s, ARG(1));
+            s->frac = 0;
+            LOG("[dsound] stream %08X SetFormat fmt %X ch %u rate %u bits %u%s\n", s->guest, s->fmt.tag, s->fmt.channels,
+                s->fmt.rate, s->fmt.bits, s->adpcm ? " (ADPCM)" : "");
+            break;
+        default: break;   /* SetPitch, SetLFO, SetEG, SetFilter, Set/Use3DVoiceData, SetOutputBuffer: no effect */
+        }
         LeaveCriticalSection(&g_lock);
-        if (va == 0x1BF5D0) stream_flush(c, s);
+        if (va == 0x328C55) stream_flush(c, s);                                           /* FlushEx(REFERENCE_TIME, flags) */
         ret_std(c, nargs, 0);
         return 1;
     }
@@ -788,87 +872,76 @@ int dsound_hle(X86Context *c, uint32_t va) {
     /* IDirectSoundBuffer_* */
     int nargs;
     switch (va) {
-    case 0x1BF4A9: case 0x1BF4C5: case 0x1BF4E1: case 0x1BF9F5: case 0x1BFA11: case 0x1BF539: case 0x1BF575:
+    case 0x328A5D: case 0x328A79: case 0x328A95: case 0x328AB1: case 0x328ACD: case 0x328AE9: case 0x328B05:
+    case 0x328BA1: case 0x328BBD: case 0x328BD9: case 0x328BF5: case 0x328C11: case 0x3293E8: case 0x329404:
+    case 0x329A69:
         nargs = 2; break;
-    case 0x1BF555: case 0x1BFF68: nargs = 3; break;
-    case 0x1BF4FD: nargs = 4; break;
-    case 0x1BF521: nargs = 1; break;
-    case 0x1BE557: nargs = 5; break;
-    case 0x1BF591: nargs = 8; break;
+    case 0x328B81: case 0x329420: case 0x329A85: nargs = 3; break;
+    case 0x328B21: case 0x328B5D: nargs = 4; break;
+    case 0x328B45: nargs = 1; break;
     default: return 0;
     }
-    if (dslog() && (va == 0x1BF4E1 || va == 0x1BFA11)) {
-        char t[256];
-        LOG("[dsound] %06X(%08X)%s\n", va, ARG(0), mixbins_text(ARG(1), t, sizeof t));
-    } else if (dslog()) LOG("[dsound] %06X(%08X, %08X, %08X, %08X)\n", va, ARG(0), ARG(1), ARG(2), ARG(3));
+    if (dslog()) LOG("[dsound] %06X(%08X, %08X, %08X, %08X)\n", va, ARG(0), ARG(1), ARG(2), ARG(3));
     EnterCriticalSection(&g_lock);
     Voice *v = voice_of(ARG(0));
-    uint32_t eax = 0;
     switch (va) {
-    case 0x1BF4A9: /* SetVolume(this, LONG) */
+    case 0x328A5D: /* SetVolume(this, LONG) */
         v->lv.volume = (int32_t)ARG(1);
         levels_update(&v->lv);
         break;
-    case 0x1BF4C5: /* SetHeadroom(this, DWORD) */
+    case 0x328A79: /* SetPitch(this, LONG) */
+        v->freq = pitch_to_freq((int32_t)ARG(1));
+        break;
+    case 0x328AE9: /* SetHeadroom(this, DWORD) */
         v->lv.headroom = (int32_t)ARG(1);
         levels_update(&v->lv);
         break;
-    case 0x1BF4E1: /* SetMixBinVolumes(this, LPCDSMIXBINS) */
+    case 0x328B05: /* SetMixBinVolumes(this, LPCDSMIXBINS) */
         levels_bin_volumes(&v->lv, ARG(1));
         break;
-    case 0x1BFA11: /* SetMixBins(this, LPCDSMIXBINS) */
+    case 0x329404: /* SetMixBins(this, LPCDSMIXBINS) */
         levels_mix_bins(&v->lv, ARG(1), 0);
         break;
-    case 0x1BF9F5: /* SetFrequency(this, DWORD): 0 = format rate */
-        v->freq = ARG(1);
-        break;
-    case 0x1BF4FD: /* Play(this, reserved, reserved, DWORD flags) */
+    case 0x328B21: /* Play(this, reserved, reserved, DWORD flags) */
         v->looping = (ARG(3) & DSBPLAY_LOOPING) != 0;
         if (ARG(3) & DSBPLAY_FROMSTART) v->pos = 0;
         v->playing = 1;
         break;
-    case 0x1BF521: /* Stop(this) */
+    case 0x328B45: /* Stop(this) */
+    case 0x328B5D: /* StopEx(this, REFERENCE_TIME, DWORD flags) */
         v->playing = 0;
         break;
-    case 0x1BF539: { /* GetStatus(this, LPDWORD) */
+    case 0x328BA1: { /* GetStatus(this, LPDWORD) */
         uint32_t st = v->playing ? DSBSTATUS_PLAYING | (v->looping ? DSBSTATUS_LOOPING : 0) : 0;
         if (ARG(1)) WR32(ARG(1), st);
         break;
     }
-    case 0x1BF555: { /* GetCurrentPosition(this, LPDWORD play, LPDWORD write) */
-        uint32_t play = frames_to_bytes(&v->fmt, (uint32_t)v->pos);
-        uint32_t lead = frames_to_bytes(&v->fmt, (v->freq ? v->freq : v->fmt.rate) / 100 + 64);   /* ~10 ms */
-        uint32_t write = v->bytes ? (play + lead) % v->bytes : 0;
-        if (ARG(1)) WR32(ARG(1), play);
-        if (ARG(2)) WR32(ARG(2), write);
-        break;
-    }
-    case 0x1BF575: /* SetCurrentPosition(this, DWORD bytes) */
+    case 0x328BBD: /* SetCurrentPosition(this, DWORD bytes) */
         v->pos = fmt_frames(&v->fmt, ARG(1));
         break;
-    case 0x1BFF68: /* SetBufferData(this, LPVOID, DWORD bytes) */
-        v->data = ARG(1);
-        v->bytes = ARG(2);
+    case 0x328BD9: /* GetVoiceProperties(this, LPDSVOICEPROPS) */
+        voice_props(ARG(1), &v->lv, 0);
+        break;
+    case 0x329A85: /* SetBufferData(this, LPVOID, DWORD bytes) */
+        v->src = ARG(1);
+        v->srcbytes = ARG(2);
+        v->pr_start = v->pr_len = 0;
         v->pos = 0;
+        voice_region(v);
+        break;
+    case 0x329420: /* SetPlayRegion(this, DWORD start, DWORD length) */
+        v->pr_start = ARG(1);
+        v->pr_len = ARG(2);
+        voice_region(v);
+        break;
+    case 0x329A69: /* SetFormat(this, LPCWAVEFORMATEX) */
+        read_fmt(ARG(1), &v->fmt);
         v->adpcm_block = -1;
         break;
-    case 0x1BF591: { /* Lock(this, DWORD offset, DWORD bytes, LPVOID *p1, LPDWORD n1, LPVOID *p2, LPDWORD n2, flags) */
-        uint32_t off = ARG(1), n = ARG(2), flags = ARG(7);
-        if (flags & 2) { off = 0; n = v->bytes; }                                       /* DSBLOCK_ENTIREBUFFER */
-        if (flags & 1) off = frames_to_bytes(&v->fmt, (uint32_t)v->pos) % (v->bytes ? v->bytes : 1);   /* FROMWRITECURSOR */
-        if (n > v->bytes) n = v->bytes;
-        if (off >= v->bytes) off = 0;
-        uint32_t n1 = off + n <= v->bytes ? n : v->bytes - off;
-        if (ARG(3)) WR32(ARG(3), v->data + off);
-        if (ARG(4)) WR32(ARG(4), n1);
-        if (ARG(5)) WR32(ARG(5), n1 < n ? v->data : 0);
-        if (ARG(6)) WR32(ARG(6), n - n1);
-        break;
-    }
-    case 0x1BE557: /* Unlock(this, p1, n1, p2, n2): the data is already in place */
+    default: /* SetLFO, SetEG, SetFilter, SetLoopRegion, Set/Use3DVoiceData, SetOutputBuffer: no effect */
         break;
     }
     LeaveCriticalSection(&g_lock);
-    ret_std(c, nargs, eax);
+    ret_std(c, nargs, 0);
     return 1;
 }

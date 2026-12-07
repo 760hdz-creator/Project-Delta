@@ -190,7 +190,8 @@ static DWORD WINAPI window_thread(LPVOID ev) {
         else LOG("[gpu] no window icon in the exe\n");
     }
     g_creating = 0;
-    if (dev_run) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    if (getenv("RC_MINIMIZED") && *getenv("RC_MINIMIZED") == '1') ShowWindow(g_hwnd, SW_SHOWMINNOACTIVE);   /* test runs */
+    else if (dev_run) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     else { ShowWindow(g_hwnd, SW_SHOW); SetForegroundWindow(g_hwnd); }
     if (getenv("RC_FULLSCREEN") && *getenv("RC_FULLSCREEN") == '1') toggle_fullscreen(g_hwnd);
     SetEvent((HANDLE)ev);
@@ -2590,6 +2591,60 @@ static VkImage downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *c
     return src->img;
 }
 
+/* PVIDEO overlay (XMV movies): the YUY2 frame the guest queued, converted on the CPU and blitted over the presented
+ * surface at the overlay's output rectangle (guest pixels, scaled to the surface's host size). */
+static Img ov_img;
+static uint32_t ov_w, ov_h;
+static void overlay_draw(VkCommandBuffer cb, Frame *f, Surface *s) {
+    NvOverlay o;
+    if (!s || !nv2a_overlay(&o)) return;
+    if (o.w > 2048 || o.h > 2048 || o.pitch < o.w * 2) return;
+    if (ov_w != o.w || ov_h != o.h) {
+        if (ov_img.img) img_destroy_later(&ov_img);
+        memset(&ov_img, 0, sizeof ov_img);
+        if (!img_create(&ov_img, o.w, o.h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+            ov_w = ov_h = 0;
+            return;
+        }
+        ov_w = o.w; ov_h = o.h;
+    }
+    VkDeviceSize off;
+    uint8_t *p = ring_alloc(&f->stage, (VkDeviceSize)o.w * o.h * 4, 16, &off);
+    if (!p) return;
+    for (uint32_t y = 0; y < o.h; y++) {   /* YUY2 (BT.601 video range): Y0 U Y1 V per pixel pair */
+        const uint8_t *q = g_mem + o.addr + (size_t)y * o.pitch;
+        uint8_t *d = p + (size_t)y * o.w * 4;
+        for (uint32_t x = 0; x < o.w; x += 2, q += 4) {
+            int u = q[1] - 128, v = q[3] - 128;
+            int rr = 409 * v, gg = -100 * u - 208 * v, bb = 516 * u;
+            for (int k = 0; k < 2 && x + k < o.w; k++) {
+                int c = 298 * ((k ? q[2] : q[0]) - 16) + 128;
+                int r = (c + rr) >> 8, g = (c + gg) >> 8, b = (c + bb) >> 8;
+                uint8_t *e = d + (x + k) * 4;
+                e[0] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
+                e[1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+                e[2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
+                e[3] = 255;
+            }
+        }
+    }
+    barrier(cb, &ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy rg = {off, o.w, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {o.w, o.h, 1}};
+    vkCmdCopyBufferToImage(cb, f->stage.buf, ov_img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    barrier(cb, &ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    uint32_t ow = o.ow ? o.ow : (uint32_t)s->w, oh = o.oh ? o.oh : (uint32_t)s->h;
+    float sx = (float)s->hw / s->w, sy = (float)s->hh / s->h;
+    int x0 = (int)(o.ox * sx), y0 = (int)(o.oy * sy), x1 = (int)((o.ox + ow) * sx), y1 = (int)((o.oy + oh) * sy);
+    if (x1 > s->hw) x1 = s->hw;
+    if (y1 > s->hh) y1 = s->hh;
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)o.w, (int)o.h, 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x1, y1, 1}}};
+    vkCmdBlitImage(cb, ov_img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->color.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &bl, VK_FILTER_LINEAR);
+}
+
 static void submit_and_present(Surface *s) {
     Frame *f = &frames[fi];
     end_rendering();
@@ -2611,6 +2666,7 @@ static void submit_and_present(Surface *s) {
     if (ar == VK_ERROR_OUT_OF_DATE_KHR) { if (surface) { vkDeviceWaitIdle(dev); swapchain_create(); } img = UINT32_MAX; }
     else if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) img = UINT32_MAX;
     VkCommandBuffer cb = f->cmd;
+    overlay_draw(cb, f, s);
     if (img != UINT32_MAX) {
         raw_barrier(cb, sc_img[img], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkClearColorValue black = {{0, 0, 0, 1}};

@@ -50,8 +50,10 @@ DSOUND_RANGE = (0, 0)
 # DSOUND is lifted as-is until its API entry points are identified (no PDB on this disc). Set
 # DSOUND_HLE = True once recomp/hle.txt covers the DSOUND C API; DSOUND_LIFT then lists the
 # DSOUND-section functions that must stay lifted (CRT static initializers).
-DSOUND_HLE = False
-DSOUND_LIFT = set()
+DSOUND_HLE = True
+# pure helpers: XAudioCreatePcmFormat/AdpcmFormat (wrappers 32745F/327464), XMediaPacket completion shared with XPP
+DSOUND_LIFT = {0x32745F, 0x32A702, 0x327464, 0x32A74C, 0x32C200, 0x32C21E,
+               0x32A86B, 0x32A876, 0x32D734, 0x32D73F}   # CRT initializers (table 0x42D2CC): store globals
 TEXT_BASE = 0x11000    # lowest code address; from configure(xbe)
 
 

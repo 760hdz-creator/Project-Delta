@@ -70,6 +70,22 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   XMV needs a DSOUND stream -> the DSOUND HLE is required next.
 - 8gramlabs_project_delta_katarn_class_launcher.html: the user's launcher mockup (added 10:30 PM), committed.
 
+## Title screen reached (2026-12-07 ~12:40 AM)
+- RC_SHOT frame 1500 (visible run, 2nd monitor): "STAR WARS REPUBLIC COMMANDO / PRESS START" over Menu_BG.xmv, correct.
+- DSOUND HLE (XDK 5849) in dsound.c: C wrappers mapped by tools/ds_map.py (arg counts from each wrapper's ret);
+  recomp/hle.txt lists them; lift.py DSOUND_HLE = True, DSOUND_LIFT = pure helpers + 4 CRT initializers
+  (table 0x42D2CC). XAudioCalculatePitch HLE'd (4096*log2(f/48000)). Stream SetFormat (ADPCM) done.
+  Menu music: three 44.1 kHz PCM streams (UE2, cb 2D3198) mix at about -10 dB peak. XMV streams 48k ADPCM.
+- Mixer publishes the APU sample counter at 0xFE80200C (XACT reads it directly).
+- XMV video = PVIDEO overlay (D3D UpdateOverlay 3A5400.., writes 0x8700=1). gpu_vulkan.c overlay_draw(): YUY2 ->
+  RGBA on CPU, blitted onto the presented surface before present (so RC_SHOT sees it). XMV GetNextFrame = 2D35C4.
+- RC_MINIMIZED=1 exists but minimized windows fail Vulkan init (no swapchain): test visible on the 2nd monitor
+  (dev runs default there), per the user's rule.
+- Not checked yet: whether the LECIntro movie shows (it plays before Menu_BG), audio quality with a real device,
+  input (press Start), RC_WAVDUMP of the movie audio.
+- Next: press Start / menu navigation (XInput HLE), then the first level load. Clean THUG leftovers (menu.c cheat items,
+  hle.c x86_hook 0x4CD00/0xF1D60/0x34F80 THUG hooks, hdtex), add runtime/delta.rc icon.
+
 ## Audio (next)
 - AC97: GLOB_STA codec-ready and bus-master reset bits faked in nv2a.c mmio_read.
 - Lifted DSOUND then spins in DirectSoundCreate (0x32A502 -> loop 0x32D433) waiting on the APU. Plan: HLE the

@@ -434,17 +434,6 @@ void x86_hle(X86Context *c, uint32_t va) {
         c->esp += 4;
         return;
     }
-    case 0x32A502: /* HRESULT DirectSoundCreate(LPGUID, LPDIRECTSOUND *, LPUNKNOWN): no audio device yet
-                    * (DSOUND HLE for XDK 5849 not done; the lifted library waits on APU hardware) */
-        LOG("[dsound] DirectSoundCreate: DSERR_NODRIVER (audio not implemented yet)\n");
-        if (ARG(1)) WR32(ARG(1), 0);
-        ret_std(c, 3, 0x88780078u);
-        return;
-    case 0x32A549: /* HRESULT DirectSoundCreateBuffer/Stream(LPCDS..DESC, LPDIRECTSOUND.. *) (one body): same */
-        LOG("[dsound] DirectSoundCreateBuffer/Stream: DSERR_NODRIVER (ret %08X)\n", RD32(c->esp));
-        if (ARG(1)) WR32(ARG(1), 0);
-        ret_std(c, 2, 0x88780078u);
-        return;
     default:
         if (dsound_hle(c, va)) return;
         rt_fatal("no HLE implementation for %08X (ret %08X)", va, RD32(c->esp));
