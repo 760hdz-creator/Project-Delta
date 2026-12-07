@@ -670,6 +670,10 @@ static void swizzle_tables(int w, int h, uint32_t *xs, uint32_t *ys) {
 
 enum { TF_NONE, TF_Y8, TF_AY8, TF_A8, TF_A8Y8, TF_1555, TF_X555, TF_4444, TF_565, TF_8888, TF_X888, TF_I8,
        TF_ABGR, TF_BGRA, TF_RGBA, TF_DXT1, TF_DXT3, TF_DXT5, TF_DEPTH, TF_R6G5B5, TF_G8B8 };
+/* block-compressed kinds. A range test (kind >= TF_DXT1) also caught TF_R6G5B5 / TF_G8B8, listed after them: the
+ * squad's L6V5U5 bump maps were sized and decoded as DXT blocks, and the env-bump stages sampled noise (marbled
+ * armor and weapons) */
+static int is_dxt(int kind) { return kind == TF_DXT1 || kind == TF_DXT3 || kind == TF_DXT5; }
 typedef struct { int kind, bpp, swizzled; } TexFmt;
 
 static TexFmt tex_format(uint32_t c) {
@@ -805,13 +809,13 @@ static Img white_tex;
 static uint32_t st_draws, st_verts, st_newtex, st_worst, st_slow;   /* st_worst: 0.1 ms */
 
 static uint32_t tex_bytes(TexFmt f, int w, int h, int levels, uint32_t pitch) {
-    if (!f.swizzled && f.kind < TF_DXT1) return (pitch ? pitch : (uint32_t)w * f.bpp) * h;
+    if (!f.swizzled && !is_dxt(f.kind)) return (pitch ? pitch : (uint32_t)w * f.bpp) * h;
     uint32_t n = 0;
     for (int l = 0; l < levels; l++) {
         int lw = w >> l, lh = h >> l;
         if (lw < 1) lw = 1;
         if (lh < 1) lh = 1;
-        if (f.kind >= TF_DXT1) n += ((lw + 3) / 4) * ((lh + 3) / 4) * (f.kind == TF_DXT1 ? 8 : 16);
+        if (is_dxt(f.kind)) n += ((lw + 3) / 4) * ((lh + 3) / 4) * (f.kind == TF_DXT1 ? 8 : 16);
         else n += (uint32_t)lw * lh * f.bpp;
     }
     return n;
@@ -820,7 +824,7 @@ static uint32_t tex_bytes(TexFmt f, int w, int h, int levels, uint32_t pitch) {
 /* one mip level of guest texture data at src -> staging ring (*off); returns the guest bytes it used, 0 on failure */
 static uint32_t stage_level(Frame *fr, TexFmt f, uint32_t src, int lw, int lh, uint32_t epitch, const uint32_t *pal,
                             VkDeviceSize *off_out) {
-    int dxt = f.kind >= TF_DXT1;
+    int dxt = is_dxt(f.kind);
     VkDeviceSize off;
     uint32_t used;
     {
@@ -867,7 +871,7 @@ static uint32_t stage_level(Frame *fr, TexFmt f, uint32_t src, int lw, int lh, u
 }
 
 static VkFormat tex_vkformat(TexFmt f) {
-    int dxt = f.kind >= TF_DXT1;
+    int dxt = is_dxt(f.kind);
     return dxt && !has_bc ? VK_FORMAT_R8G8B8A8_UNORM : f.kind == TF_DXT1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK :
            f.kind == TF_DXT3 ? VK_FORMAT_BC2_UNORM_BLOCK : f.kind == TF_DXT5 ? VK_FORMAT_BC3_UNORM_BLOCK :
            VK_FORMAT_R8G8B8A8_UNORM;
@@ -875,7 +879,7 @@ static VkFormat tex_vkformat(TexFmt f) {
 
 /* decode into the staging ring and record the upload into the frame's upload command buffer */
 static int create_texture(TexEntry *e, TexFmt f, int levels, const uint32_t *pal) {
-    int w = e->w, h = e->h, dxt = f.kind >= TF_DXT1;
+    int w = e->w, h = e->h, dxt = is_dxt(f.kind);
     if (dxt && ((w & 3) || (h & 3))) return 0;
     if (!f.swizzled && !dxt) levels = 1;
     int nl = 0;
@@ -910,7 +914,7 @@ static int create_texture(TexEntry *e, TexFmt f, int levels, const uint32_t *pal
  * content hash, so a texture seen again (other level, re-upload) costs nothing ---- */
 /* worker thread (hdtex.c): level 0 of a guest texture -> RGBA8 (R low), plus the unswizzled indices for I8 */
 static void hd_decode(const uint8_t *raw, int kind, int bpp, int w, int h, const uint32_t *pal, uint32_t *rgba, uint8_t *idx) {
-    if (kind >= TF_DXT1) {
+    if (is_dxt(kind)) {
         uint32_t bsz = kind == TF_DXT1 ? 8 : 16, bw = (uint32_t)w / 4, blk[16];
         for (int by = 0; by < h / 4; by++)
             for (int bx = 0; bx < w / 4; bx++) {
@@ -938,7 +942,7 @@ static HdMemo hd_memo[1 << 14];
 #define HD_WAIT (-2)   /* hd_match: still being matched */
 static int hd_match(const TexEntry *e, TexFmt f, uint64_t hsh) {
     int i8 = f.kind == TF_I8;   /* palettized: the exact PS2 hashes (hdtex_find_indexed); others: by picture */
-    if (!hdtex_enabled() || (!f.swizzled && f.kind < TF_DXT1) || e->w > 4096 || e->h > 4096 ||
+    if (!hdtex_enabled() || (!f.swizzled && !is_dxt(f.kind)) || e->w > 4096 || e->h > 4096 ||
         (i8 ? (e->w < 4 || e->h < 4 || !e->pal_len) : (e->w < 32 || e->h < 32)))
         return -1;
     uint32_t s = (uint32_t)(hsh ^ hsh >> 29) & ((1 << 14) - 1);
@@ -958,7 +962,7 @@ static int hd_match(const TexEntry *e, TexFmt f, uint64_t hsh) {
     if (r == -2) return HD_WAIT;
     /* copy level 0 (a memcpy) and let the worker decode and match it */
     int w = e->w, h = e->h;
-    size_t n = f.kind >= TF_DXT1 ? (size_t)(w / 4) * (h / 4) * (f.kind == TF_DXT1 ? 8 : 16) : (size_t)w * h * f.bpp;
+    size_t n = is_dxt(f.kind) ? (size_t)(w / 4) * (h / 4) * (f.kind == TF_DXT1 ? 8 : 16) : (size_t)w * h * f.bpp;
     uint8_t *raw = malloc(n);
     if (!raw) return -1;
     memcpy(raw, g_mem + (e->addr & 0x03FFFFFF), n);
@@ -1121,7 +1125,7 @@ static VkImageView get_cube(int i) {
     uint32_t dma = KREG((fmtw & 3) == 2 ? K_DMA_B : K_DMA_A);
     uint32_t addr = (nv2a_dma_base(dma) + KREG(K_TEX_OFFSET(i))) & 0x03FFFFFF;
     TexFmt f = tex_format((fmtw >> 8) & 0xFF);
-    int dxt = f.kind >= TF_DXT1 && f.kind <= TF_DXT5;
+    int dxt = is_dxt(f.kind);
     if (f.kind == TF_NONE || f.kind == TF_DEPTH || f.kind == TF_I8 || (!f.swizzled && !dxt)) {
         static int warned;
         if (!warned++) LOG("[gpu] cube map format %08X not supported\n", fmtw);
@@ -1202,7 +1206,7 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
     }
     int w, h, levels;
     uint32_t pitch = 0;
-    if (f.swizzled || (f.kind >= TF_DXT1 && f.kind <= TF_DXT5)) {
+    if (f.swizzled || (is_dxt(f.kind))) {
         w = 1 << ((fmtw >> 20) & 15); h = 1 << ((fmtw >> 24) & 15);
         levels = (fmtw >> 16) & 15;
         if (levels < 1) levels = 1;
@@ -1602,7 +1606,7 @@ typedef struct {
     uint32_t tmode[4];
     float sfac[2][4];            /* final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR) */
     float fogp[4];               /* fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs */
-    float bump[4][4];            /* per stage: bump environment matrix m00 m01 m10 m11 (BUMPENVMAP stages) */
+    float bump[4][4];            /* per stage: bump environment matrix registers m00 m01 m11 m10 (BUMPENVMAP stages) */
     float bumpl[4][4];           /* per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit,
                                   * 2 8-bit); 1 = linear (rect) texture */
     uint32_t vmap[4];            /* per vertex attribute a byte: its place in the vertex, 0xFF = constant */
@@ -2335,7 +2339,12 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
          * fixed-function material multiplies by it: unimplemented, the characters were black) */
         int bump = (mode == 6 || mode == 7) && t > 0;
         if (bump) {
-            for (int k = 0; k < 4; k++) u->bump[t][k] = kf(0x1B28 + t * 0x40 + k * 4);
+            static float bscale = -1;
+            if (bscale < 0) { const char *e = getenv("RC_BUMPSCALE"); bscale = e ? (float)atof(e) : 1.f; }
+            for (int k = 0; k < 4; k++) u->bump[t][k] = kf(0x1B28 + t * 0x40 + k * 4) * bscale;
+            if (g_cap_log_frame && frame_no == g_cap_log_frame) LOG("[draw]   bump%d mat %g %g %g %g lum %g %g prevfmt %02X\n", t, kf(0x1B28 + t * 0x40),
+                                 kf(0x1B2C + t * 0x40), kf(0x1B30 + t * 0x40), kf(0x1B34 + t * 0x40), kf(0x1B38 + t * 0x40),
+                                 kf(0x1B3C + t * 0x40), (KREG(K_TEX_FORMAT(t - 1)) >> 8) & 0xFF);
             u->bumpl[t][0] = kf(0x1B38 + t * 0x40); u->bumpl[t][1] = kf(0x1B3C + t * 0x40);
             int pk = tex_format((KREG(K_TEX_FORMAT(t - 1)) >> 8) & 0xFF).kind;
             u->bumpl[t][2] = pk == TF_R6G5B5 ? 1.f : 2.f;

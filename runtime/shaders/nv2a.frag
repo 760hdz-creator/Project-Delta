@@ -19,7 +19,7 @@ layout(std140, set = 0, binding = 0) uniform Draw {
                            // 6 bump env map, 7 bump env map + luminance
     vec4 sfac[2];          // final combiner c0, c1 (SET_SPECULAR_FOG_FACTOR)
     vec4 fogp;             // fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs
-    vec4 bump[4];          // per stage: bump environment matrix m00 m01 m10 m11
+    vec4 bump[4];          // per stage: bump environment matrix registers m00 m01 m11 m10
     vec4 bumpl[4];         // per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit); rect
     // vertex-stage data follows (see nv2a.vert)
 } D;
@@ -116,7 +116,10 @@ vec4 bump_tex(int s, uint m, vec4 tc, vec4 prev) {
     if (m != 6u && m != 7u) return stage_tex(s, m, tc);
     vec4 b = D.bump[s], l = D.bumpl[s];
     vec2 d = vec2(bump_s(prev.b, l.z), bump_s(prev.g, l.z));
-    vec2 uv = tc.xy / (tc.w != 0.0 ? tc.w : 1.0) + vec2(b.x * d.x + b.z * d.y, b.y * d.x + b.w * d.y);
+    // registers 0x1B28.. hold m00 m01 m11 m10 (the XDK's D3DTSS_BUMPENVMAT00/01/11/10 order): du' = m00 du + m10 dv,
+    // dv' = m01 du + m11 dv. Reading slot 2 as m10 put both du and dv into u (diagonal 0.65 0 0.65 0 matrices on the
+    // squad's armor and weapons smeared the env map into a marbled pattern)
+    vec2 uv = tc.xy / (tc.w != 0.0 ? tc.w : 1.0) + vec2(b.x * d.x + b.w * d.y, b.y * d.x + b.z * d.y);
     if (l.w > 0.5) uv *= D.tsz[s].xy;   // linear texture: texel coordinates (offset in texels too, as xemu's texScale)
     vec4 t = s == 1 ? texture(tex1, uv) : s == 2 ? texture(tex2, uv) : texture(tex3, uv);
     if (m == 7u) t.rgb *= clamp(prev.r * l.x + l.y, 0.0, 1.0);   // D3D saturates the luminance factor
