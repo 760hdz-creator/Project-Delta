@@ -315,3 +315,9 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   switch sets RC_HDTEX). One pack at a time. Kit ships Pillow (package.py) + tools/upscale_pack.py.
 - Result: barely visible at RC_SCALE=2 (mips), clear at RC_SCALE=4 close-up (README cmp_ai_*.jpg).
   Dev pack is at out/texturepacks/ai.
+
+## Weapon sounds silent: streams routed into mix-in buffers (2026-12-07 ~9:45 PM)
+- XACT plays shots/impacts/3D sounds as mono streams with IDirectSoundStream_SetOutputBuffer (0x329440) into a
+  mix-in buffer that carries the volume and 3D bins. The HLE ignored the routing: the stream's own bins (submix
+  only, >= 10) downmix to nothing -> -100 dB. Now Stream.outbuf: mixed at the buffer's levels x stream volume.
+  GEO_04A firing: RMS during bursts 0.06 -> 0.10-0.19, peaks 0.26 -> 0.5-0.8; background 0.01.

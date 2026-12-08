@@ -109,6 +109,8 @@ typedef struct {
     int paused;
     Levels lv;
     uint32_t callback, context;  /* DSSTREAMDESC lpfnCallback / lpvContext: run on packet completion */
+    uint32_t outbuf;             /* SetOutputBuffer: a mix-in buffer (XACT 3D sounds: shots, impacts, speech). The
+                                  * stream's own bins then only feed that buffer, so it plays at the buffer's levels */
     uint8_t *fifo;               /* raw packet bytes in fmt */
     uint32_t rd, wr;             /* byte counters, wrap at FIFO_BYTES */
     double frac;                 /* fractional source frame */
@@ -352,6 +354,15 @@ static void mix_voice(Voice *v, float *out, int n) {
 static void mix_stream(Stream *s, float *out, int n) {
     if (!s->guest || s->paused || !s->fifo) return;
     float gl = s->lv.gl, gr = s->lv.gr;
+    if (s->outbuf) {   /* routed into a mix-in buffer: that buffer's levels (volume, 3D bins) times the stream volume */
+        for (int i = 0; i < g_nvoices; i++)
+            if (g_voices[i].guest == s->outbuf) {
+                float sg = db_gain(s->lv.volume);
+                gl = g_voices[i].lv.gl * sg;
+                gr = g_voices[i].lv.gr * sg;
+                break;
+            }
+    }
     const Fmt *f = &s->fmt;
     if (f->tag != WAVE_FORMAT_PCM_ || !f->block_align) return;
     double step = (double)f->rate / OUT_RATE;
@@ -902,6 +913,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         case 0x328C46: s->lv.headroom = (int32_t)ARG(1); levels_update(&s->lv); break;    /* SetHeadroom */
         case 0x328C4B: levels_bin_volumes(&s->lv, ARG(1)); break;                         /* SetMixBinVolumes */
         case 0x329445: levels_mix_bins(&s->lv, ARG(1), 0); break;                         /* SetMixBins */
+        case 0x329440: s->outbuf = ARG(1); break;                                         /* SetOutputBuffer */
         case 0x328C50: s->paused = (ARG(1) & 1) != 0; break;                              /* Pause(DWORD) */
         case 0x328C6D: voice_props(ARG(1), &s->lv, 0); break;                             /* GetVoiceProperties */
         case 0x329AA5:                                                                    /* SetFormat(LPCWAVEFORMATEX) */
@@ -910,7 +922,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
             LOG("[dsound] stream %08X SetFormat fmt %X ch %u rate %u bits %u%s\n", s->guest, s->fmt.tag, s->fmt.channels,
                 s->fmt.rate, s->fmt.bits, s->adpcm ? " (ADPCM)" : "");
             break;
-        default: break;   /* SetPitch, SetLFO, SetEG, SetFilter, Set/Use3DVoiceData, SetOutputBuffer: no effect */
+        default: break;   /* SetPitch, SetLFO, SetEG, SetFilter, Set/Use3DVoiceData: no effect */
         }
         LeaveCriticalSection(&g_lock);
         if (va == 0x328C55) stream_flush(c, s);                                           /* FlushEx(REFERENCE_TIME, flags) */
