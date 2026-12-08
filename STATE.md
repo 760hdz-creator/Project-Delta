@@ -326,3 +326,9 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Upscaled normal/bump maps (Normals groups, *bump*, *normal*, *dot3*) made lit floors and walls black
   (Kamino hangar, 10% of the frame). upscale_pack.py skips them now; dev pack index filtered (index.full.txt kept).
 - README screenshots retaken at RC_SCALE=4 with the AI pack (out/gm/aipro4_*, aigeo_06000).
+
+## Open (2026-12-07 ~10:50 PM)
+- Intro movie audio choppy (LECIntro.xmv player starved: Process every 400-900 ms; cause not found).
+- User reports stutter in gameplay; not profiled yet.
+- User heard level audio before the main menu; not reproduced, asked when.
+- Weapon sounds fixed (a944c93); user has not confirmed by ear yet.
