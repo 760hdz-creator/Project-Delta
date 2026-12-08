@@ -371,12 +371,15 @@ bool Verify(const std::wstring& dir) {
     return ok;
 }
 
-bool ImportPack(const std::wstring& dir, const std::wstring& src) {
+// Runs a kit tool (tools/<script> <args>) with the kit's Python: "## " lines are the status, "progress N" the bar,
+// "ERROR: " the failure; everything goes to build\<log>. Success: <out>\index.txt exists.
+static bool RunPackTool(const std::wstring& dir, const std::wstring& script, const std::wstring& args, const std::wstring& out,
+                        const std::wstring& logName, const wchar_t* failed) {
     g_error.clear();
     g_cancelled = false;
     Progress(1);
-    const std::wstring out = dir + L"\\texturepacks\\reskin", logPath = dir + L"\\build\\texpack.log";
-    std::wstring cmd = L"\"" + dir + L"\\python\\python.exe\" -I \"" + dir + L"\\tools\\texpack.py\" --src \"" + src + L"\" --out \"" +
+    const std::wstring logPath = dir + L"\\build\\" + logName;
+    std::wstring cmd = L"\"" + dir + L"\\python\\python.exe\" -I \"" + dir + L"\\tools\\" + script + L"\" " + args + L" --out \"" +
                        out + L"\"";
     CreateDirectoryW((dir + L"\\build").c_str(), nullptr);
     HANDLE log = CreateFileW(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -392,11 +395,21 @@ bool ImportPack(const std::wstring& dir, const std::wstring& src) {
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (g_cancelled) { g_error = L"Cancelled."; return false; }
     if (code != 0 || !Exists(out + L"\\index.txt")) {
-        g_error = (err.empty() ? L"The import failed." : err) + L" Log: " + logPath;
+        g_error = (err.empty() ? std::wstring(failed) : err) + L" Log: " + logPath;
         return false;
     }
     Progress(100);
     return true;
+}
+
+bool ImportPack(const std::wstring& dir, const std::wstring& src) {
+    return RunPackTool(dir, L"texpack.py", L"--src \"" + src + L"\"", dir + L"\\texturepacks\\reskin", L"texpack.log",
+                       L"The import failed.");
+}
+
+// AI upscale of the game's own textures (Real-ESRGAN on the GPU, ~45 min): texturepacks\ai
+bool UpscalePack(const std::wstring& dir) {
+    return RunPackTool(dir, L"upscale_pack.py", L"", dir + L"\\texturepacks\\ai", L"upscale.log", L"The AI upscale failed.");
 }
 
 bool Play(const std::wstring& dir) {

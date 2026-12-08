@@ -303,3 +303,15 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   of the idle RIP), e.g. a timer/vblank/APU-time pacing mismatch.
 - Open: "level audio before the main menu" (no non-movie stream is audible during the intro in a no-input boot;
   the 48 kHz stream 01090FA0 that starts at the end of the intro is the menu music); laser sound quality.
+
+## AI upscale pack (2026-12-07 ~9:00 PM)
+- tools/upscale_pack.py: every DXT1/3/5 texture of game/Textures/*.utx + game/LinearMaps/*.ctm (levels carry their
+  own copies; deduped by level-0 CRC; 1419 textures, 5119 index lines, 1.2 GB, ~45 min on an RTX 4080).
+  Wrap-pad 1/8, realesrgan-ncnn-vulkan x4plus (colour), Lanczos (alpha), crop, cap 2048, texconv -dx9 -sepalpha
+  (WITHOUT -sepalpha texconv premultiplies when filtering mips: colour under alpha 0 went black -> squad black).
+  Skipped: interface/font packages, names with env/spec/cube (bump/reflection stages), HUD*, < 32 px.
+  Tools downloaded to toolchain/upscale. Resumable (work dir out/.../<out>.work).
+- Launcher Texture Pack page: "AI upscale" card (BUILD AI PACK -> core::UpscalePack -> <install>/texturepacks/ai,
+  switch sets RC_HDTEX). One pack at a time. Kit ships Pillow (package.py) + tools/upscale_pack.py.
+- Result: barely visible at RC_SCALE=2 (mips), clear at RC_SCALE=4 close-up (README cmp_ai_*.jpg).
+  Dev pack is at out/texturepacks/ai.

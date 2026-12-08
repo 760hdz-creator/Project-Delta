@@ -32,6 +32,7 @@ for 64-bit Windows, with its own Vulkan renderer. No emulator.
 - [Screenshots](#screenshots)
 - [Launcher and settings](#launcher-and-settings)
 - [Texture pack](#texture-pack)
+  - [AI upscale pack](#ai-upscale-pack-every-texture)
 - [Controls](#controls)
 - [How it works](#how-it-works)
 - [Building from source (developers)](#building-from-source-developers)
@@ -81,7 +82,7 @@ Early, but the game runs. Tested on Windows 11.
 | Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
 | Movies (XMV) | Menu and intro movies play |
 | Installer and launcher | Built: installs from your disc image, all display and graphics settings |
-| Texture pack | SWRC Reskin-Remaster (PC) works, see [Texture pack](#texture-pack) |
+| Texture pack | SWRC Reskin-Remaster (PC) works; AI upscale of every texture (Real-ESRGAN), see [Texture pack](#texture-pack) |
 | Release | Not yet |
 
 ## Screenshots
@@ -168,6 +169,24 @@ replacement for these walls, so they stay as they were.
 no textures for Wookiee characters.
 
 ![Kashyyyk loading dock: Xbox textures and HD texture pack](docs/images/cmp_hd_wookiee.jpg)
+
+### AI upscale pack (every texture)
+
+The Reskin-Remaster pack covers about 750 textures, and much of its art is close to the Xbox resolution, so most
+walls and ground look the same. The **AI upscale** pack covers the whole game instead. In **Texture Pack & Mods**,
+press **BUILD AI PACK**: `tools/upscale_pack.py` takes every texture of your own copy of the game (the texture
+packages and the levels, about 1,400 textures) and upscales it 4x with
+[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) on your graphics card. It takes about 45 minutes and needs
+1.2 GB. Textures are wrapped at the edges first, so tiling walls and floors get no seams. Each texture keeps its alpha
+channel, so light masks and cut-outs still work. Interface art, fonts and reflection maps are left alone. The
+pack is made from your files and stays on your PC. One pack is used at a time.
+
+The extra detail shows at a render resolution of 3x or more, and up close; at the default 2x the game draws most
+surfaces with small mipmaps anyway.
+
+![Geonosis: Xbox textures and AI upscale pack](docs/images/cmp_ai_geonosis.jpg)
+
+![Kashyyyk: Xbox textures and AI upscale pack](docs/images/cmp_ai_kashyyyk.jpg)
 
 <div align="center">
 

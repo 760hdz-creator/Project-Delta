@@ -38,6 +38,7 @@ bool Play(const std::wstring& dir);          // starts delta.exe (does not wait)
 int Uninstall(const std::wstring& dir);      // asks first; keeps out\ (saves)
 // tools\texpack.py: the SWRC Reskin-Remaster pack (.7z or folder) -> <dir>\texturepacks\reskin (RC_HDTEX folder)
 bool ImportPack(const std::wstring& dir, const std::wstring& src);
+bool UpscalePack(const std::wstring& dir);   // tools/upscale_pack.py -> texturepacks\ai
 
 struct Release { bool ok = false, newer = false; std::string tag, url, notes; };
 Release CheckRelease();                      // forge releases/latest

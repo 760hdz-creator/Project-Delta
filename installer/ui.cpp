@@ -636,6 +636,18 @@ void StartPackImport()
         Play(ok ? g_sConfirm : g_sError);
     });
 }
+void StartUpscale()
+{
+    if (!Installed()) { Toast("Install the game first"); return; }
+    AddLog("AI upscale: building the pack (about 45 minutes)", Cyan());
+    SetStatus("AI UPSCALE", kAmber);
+    RunJob("upscale", [] { return core::UpscalePack(g_dir); }, [](bool ok) {
+        AddLog(ok ? "AI pack ready." : "AI upscale: " + core::Utf8(core::g_error), ok ? kGreen : kRed);
+        SetStatus(ok ? "READY" : "ERROR", ok ? kGreen : kRed);
+        if (ok) SetIni("RC_HDTEX", core::Utf8(g_dir + L"\\texturepacks\\ai"));
+        Play(ok ? g_sConfirm : g_sError);
+    });
+}
 void DoPlay()
 {
     if (!Installed()) { g_tab = TabDeploy; Toast("Install the game first"); return; }
@@ -1112,7 +1124,7 @@ void ModsTab(ImVec2 a, ImVec2 b)
     // the texture pack card
     const float ch = S(206);
     dl->AddRectFilled(V(x0, y), V(x0 + fw, y + ch), kCard, S(6));
-    dl->AddRect(V(x0, y), V(x0 + fw, y + ch), hd.empty() ? Cyan(0.22f) : Rgba(34, 197, 94, 0.5f), S(6));
+    dl->AddRect(V(x0, y), V(x0 + fw, y + ch), hd.find("reskin") == std::string::npos ? Cyan(0.22f) : Rgba(34, 197, 94, 0.5f), S(6));
     Text(dl, g_fDisplay, V(x0 + S(12), y + S(10)), kText, "SWRC Reskin-Remaster (texture pack)", S(0.6f));
     ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(34)));
     ImGui::PushTextWrapPos(x0 + fw - S(12));
@@ -1129,8 +1141,8 @@ void ModsTab(ImVec2 a, ImVec2 b)
     ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(152)));
     if (HudButton("pimport", "IMPORT PACK", V(S(150), S(40)), BtnCyan, !g_busy && Installed())) StartPackImport();
     ImGui::SetCursorScreenPos(V(x0 + S(172), y + S(152)));
-    bool on = !hd.empty();
     const std::wstring packDir = SettingsDir() + L"\\texturepacks\\reskin";
+    bool on = hd == core::Utf8(packDir);
     const bool have = core::Exists(packDir + L"\\index.txt");
     ImGui::BeginGroup();
     if (Switch("ptoggle", have ? "Use the texture pack" : "Use the texture pack (import it first)", &on, fw - S(184))) {
@@ -1139,6 +1151,35 @@ void ModsTab(ImVec2 a, ImVec2 b)
     }
     ImGui::EndGroup();
     y += ch + S(14);
+    // the AI upscale card: the game's own textures, 4x through Real-ESRGAN (tools/upscale_pack.py)
+    const float ch2 = S(140);
+    const std::wstring aiDir = SettingsDir() + L"\\texturepacks\\ai";
+    const bool haveAi = core::Exists(aiDir + L"\\index.txt");
+    const bool aiOn = hd == core::Utf8(aiDir);
+    dl->AddRectFilled(V(x0, y), V(x0 + fw, y + ch2), kCard, S(6));
+    dl->AddRect(V(x0, y), V(x0 + fw, y + ch2), aiOn ? Rgba(34, 197, 94, 0.5f) : Cyan(0.22f), S(6));
+    Text(dl, g_fDisplay, V(x0 + S(12), y + S(10)), kText, "AI upscale (Real-ESRGAN, every texture)", S(0.6f));
+    ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(34)));
+    ImGui::PushTextWrapPos(x0 + fw - S(12));
+    ImGui::PushFont(g_fUiSm);
+    ImGui::PushStyleColor(ImGuiCol_Text, kText2);
+    ImGui::TextWrapped("Upscales every texture of your copy of the game 4x on your graphics card (walls, ground, characters, "
+                       "weapons; about 45 minutes, 1.2 GB). Sharpest at a render resolution of 3x or more. One pack is used at a "
+                       "time: switching this on switches the Reskin-Remaster pack off.");
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::PopTextWrapPos();
+    ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(88)));
+    if (HudButton("aibuild", haveAi ? "REBUILD" : "BUILD AI PACK", V(S(150), S(40)), BtnCyan, !g_busy && Installed())) StartUpscale();
+    ImGui::SetCursorScreenPos(V(x0 + S(172), y + S(88)));
+    bool on2 = aiOn;
+    ImGui::BeginGroup();
+    if (Switch("aitoggle", haveAi ? "Use the AI pack" : "Use the AI pack (build it first)", &on2, fw - S(184))) {
+        if (on2 && !haveAi) { on2 = false; Toast("Build the AI pack first"); }
+        else SetIni("RC_HDTEX", on2 ? core::Utf8(aiDir) : "");
+    }
+    ImGui::EndGroup();
+    y += ch2 + S(14);
     // settings.ini preview
     Text(dl, g_fMonoSm, V(x0, y + S(6)), kMuted, "SETTINGS.INI", S(1.0f));
     ImGui::SetCursorScreenPos(V(x0 + fw - S(282), y));
@@ -1267,7 +1308,7 @@ void RightRail(ImVec2 a, ImVec2 b)
     kv("Display", DisplaySummary());
     kv("VSync", Ini("RC_VSYNC") == "0" ? "OFF" : "ON");
     kv("Render scale", (Ini("RC_SCALE").empty() ? std::string("2") : Ini("RC_SCALE")) + "x");
-    kv("Texture pack", Ini("RC_HDTEX").empty() ? "OFF" : "RESKIN-REMASTER", Ini("RC_HDTEX").empty() ? kText2 : kGreen);
+    kv("Texture pack", Ini("RC_HDTEX").empty() ? "OFF" : Ini("RC_HDTEX").find("reskin") != std::string::npos ? "RESKIN-REMASTER" : "AI UPSCALE", Ini("RC_HDTEX").empty() ? kText2 : kGreen);
     kv("Updates", g_releaseState == 0 ? "checking" : g_releaseState == 2 ? "offline" : g_release.newer ? "v" + g_release.tag + " ready" : "up to date",
        g_release.newer ? Accent() : kText);
 }

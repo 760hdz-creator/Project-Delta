@@ -16,6 +16,9 @@ import zipfile
 from pathlib import Path
 
 import capstone
+import site
+sys.path.append(site.getusersitepackages())   # Pillow may be a user install (this script runs with -I)
+import PIL   # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PY_VER = "3.15.0"
@@ -27,7 +30,7 @@ GCDB_URL = f"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/{GCDB
 CAPSTONE_VER = "5.0.7"   # the dev lift's version: a different decoder could change the lifted code
 SHIP = ["VERSION", "recomp/lift.py", "recomp/hle.txt", "recomp/hooks.txt", "recomp/seeds_extra.txt",
         "recomp/include/*", "runtime/src/*", "runtime/delta.rc", "runtime/res/app.ico", "third_party/vulkan/*",
-        "tools/rc_build.py", "tools/texpack.py", "tools/build.py", "tools/bootstrap.py", "tools/extract_xiso.py", "tools/xbedis.py"]
+        "tools/rc_build.py", "tools/texpack.py", "tools/upscale_pack.py", "tools/build.py", "tools/bootstrap.py", "tools/extract_xiso.py", "tools/xbedis.py"]
 SKIP = ["runtime/src/linux/*"]   # Windows kit only
 FORBIDDEN = ["*.xbe", "*.iso", "*.rar", "*.bik", "*.xbx", "*.pdb", "game/*", "assets/*", "extracted/*", "out/*",
              "*/lifted/*", "lifted/*", "toolchain/*", "build/*", "*.o", "*.exe.new"]
@@ -68,11 +71,17 @@ def main():
         z.extractall(out / "python")
     cs = Path(capstone.__file__).parent
     shutil.copytree(cs, out / "python" / "capstone", ignore=shutil.ignore_patterns("__pycache__", "include", "*.a"))
+    # Pillow (MIT-CMU): tools/upscale_pack.py (the launcher's AI upscale) decodes and pads textures with it
+    pil = Path(PIL.__file__).parent
+    shutil.copytree(pil, out / "python" / "PIL", ignore=shutil.ignore_patterns("__pycache__", "*.pyi"))
     lic_dir = out / "licenses"
     lic_dir.mkdir(exist_ok=True)
     for lic in list(cs.parent.glob("capstone-*.dist-info/LICENSE*")) + list(cs.parent.glob("capstone-*.dist-info/licenses/*")):
         shutil.copy2(lic, lic_dir / ("capstone_" + lic.name))
     shutil.copy2(out / "python" / "LICENSE.txt", lic_dir / "python_LICENSE.txt")
+    for lic in list(pil.parent.glob("pillow-*.dist-info/LICENSE*")) + list(pil.parent.glob("pillow-*.dist-info/licenses/*")):
+        if lic.is_file():   # Windows globs are case-blind: "LICENSE*" also matches the licenses folder
+            shutil.copy2(lic, lic_dir / ("Pillow_" + lic.name))
     for lic in ("LICENSE-Vulkan-Headers.md", "LICENSE-volk.md"):
         shutil.copy2(ROOT / "third_party" / "vulkan" / lic, lic_dir / lic)
     # SDL3.dll (official release, zlib) + SDL_GameControllerDB (zlib): rc_build.py copies both next to delta.exe
