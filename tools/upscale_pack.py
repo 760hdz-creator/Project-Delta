@@ -7,7 +7,7 @@ Every DXT1/3/5 texture in <game>/Textures/*.utx and <game>/LinearMaps/*.ctm (lev
 wrapping (most game textures tile, and the network would otherwise draw seams at the edges), upscaled by Real-ESRGAN
 (colour) and Lanczos (alpha: the game uses it as a mask), cropped back, and compressed to the same DXT format with a
 full mip chain (alpha filtered on its own: -sepalpha; texconv otherwise premultiplies, and the colour under the
-game's alpha masks, mostly 0, went black in every smaller level). Environment and specular maps are left alone.
+game's alpha masks, mostly 0, went black in every smaller level). Environment, specular and normal (bump) maps are left alone.
 index.txt has the same lines as tools/texpack.py writes, one per Xbox level the game may start at:
     <crc32 of the Xbox level, hex> <width> <height> <dds, relative to out>
 so runtime/src/hdtex.c matches them exactly. The pack is made from the game's files: keep it on your own PC.
@@ -122,8 +122,9 @@ def main():
                 continue
             seen.add(crc)   # interface packages too: their copies inside the levels are skipped the same way
             low = path.lower()
-            if skip_pkg or "env" in low or "spec" in low or "cube" in low or low.startswith("hud"):
-                continue   # environment / specular maps: sampled by the bump and reflection stages, keep them exact
+            if skip_pkg or low.startswith("hud") or any(k in low for k in ("env", "spec", "cube", "bump", "normal", "dot3"))                     or ".normals." in low or "ormal" in low.rsplit(".", 1)[-1]:
+                continue   # environment / specular / normal maps: data for the bump and reflection stages, not colour.
+                           # Upscaled normal maps turned lit floors and walls black (Kamino hangar); keep them exact
             if min(w, h) < a.min or len(data) != texpack.dxt_size(w, h, fmt):
                 continue
             key = texpack.safe(pkg + "." + path)

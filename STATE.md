@@ -321,3 +321,8 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   mix-in buffer that carries the volume and 3D bins. The HLE ignored the routing: the stream's own bins (submix
   only, >= 10) downmix to nothing -> -100 dB. Now Stream.outbuf: mixed at the buffer's levels x stream volume.
   GEO_04A firing: RMS during bursts 0.06 -> 0.10-0.19, peaks 0.26 -> 0.5-0.8; background 0.01.
+
+## AI pack: normal maps excluded (2026-12-07 ~10:40 PM)
+- Upscaled normal/bump maps (Normals groups, *bump*, *normal*, *dot3*) made lit floors and walls black
+  (Kamino hangar, 10% of the frame). upscale_pack.py skips them now; dev pack index filtered (index.full.txt kept).
+- README screenshots retaken at RC_SCALE=4 with the AI pack (out/gm/aipro4_*, aigeo_06000).

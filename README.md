@@ -178,7 +178,7 @@ press **BUILD AI PACK**: `tools/upscale_pack.py` takes every texture of your own
 packages and the levels, about 1,400 textures) and upscales it 4x with
 [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) on your graphics card. It takes about 45 minutes and needs
 1.2 GB. Textures are wrapped at the edges first, so tiling walls and floors get no seams. Each texture keeps its alpha
-channel, so light masks and cut-outs still work. Interface art, fonts and reflection maps are left alone. The
+channel, so light masks and cut-outs still work. Interface art, fonts, reflection maps and normal (bump) maps are left alone. The
 pack is made from your files and stays on your PC. One pack is used at a time.
 
 The extra detail shows at a render resolution of 3x or more, and up close; at the default 2x the game draws most
