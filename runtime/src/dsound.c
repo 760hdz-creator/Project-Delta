@@ -244,15 +244,16 @@ static float db_gain(int32_t vol) {
 /* Stereo downmix of the mix bins: 0/1 front, 2 center, 4/5 back, 6/7 and 8/9 the crosstalk (3D) front and back pairs;
  * center and back at -3 dB. Left out: 3 (low frequency: the same sound again for a subwoofer), 10 (I3DL2 reverb) and up
  * (effect sends, no DSP here). */
-/* Player mix trims in dB (settings.ini or environment): RC_MIXSFX (sound effect buffers: ambience, cars; default -4),
- * RC_MIXVOICE (mono streams: positional speech; default +3), RC_MIXMUSIC (stereo streams: music; default +4). The
- * movie buffer (Bink sets its own headroom) is left alone. The output has a soft limiter, so the trims do not clip. */
+/* Player mix trims in dB (settings.ini or environment): RC_MIXSFX (sound effect buffers), RC_MIXVOICE (mono
+ * streams: positional speech), RC_MIXMUSIC (stereo streams: music). All 0 by default: the game's own mix, as on the
+ * Xbox (the +4 music / +3 voice / -4 effects of the THUG port made music loud and shots quiet). The output has a soft
+ * limiter, so the trims do not clip. */
 static float mix_trim(int kind) {
     static float t[4];
     static int init;
     if (!init) {
         static const char *const names[4] = {NULL, "RC_MIXSFX", "RC_MIXVOICE", "RC_MIXMUSIC"};
-        static const float defs[4] = {0, -4, 3, 4};
+        static const float defs[4] = {0, 0, 0, 0};
         for (int k = 0; k < 4; k++) {
             const char *e = names[k] ? getenv(names[k]) : NULL;
             float db = e && *e ? (float)atof(e) : defs[k];
@@ -356,7 +357,10 @@ static void mix_stream(Stream *s, float *out, int n) {
     double step = (double)f->rate / OUT_RATE;
     for (int i = 0; i < n; i++) {
         if (s->wr - s->rd < f->block_align) {   /* underrun */
-            if (s->started && avlog()) s->av_starves++;
+            if (s->started && avlog()) {
+                s->av_starves++;
+                if (s->callback) LOG("[avsync] %.1f ms stream %08X ran dry\n", host_ms(), s->guest);
+            }
             s->started = 0;
             return;
         }
@@ -402,6 +406,22 @@ static void mix_stream(Stream *s, float *out, int n) {
     }
 }
 
+/* Master volume, RC_VOLUME=0..100 (launcher, F1 menu; default 70): gain (v/100)^2, so 70 = -6 dB. The game's mix
+ * at full scale peaked into the limiter in fights. */
+volatile int g_volume = -1;
+int dsound_volume(void) {
+    if (g_volume < 0) {
+        const char *e = getenv("RC_VOLUME");
+        int v = e && *e ? atoi(e) : 70;
+        g_volume = v < 0 ? 0 : v > 100 ? 100 : v;
+    }
+    return g_volume;
+}
+static float dsound_volume_gain(void) {
+    float v = dsound_volume() / 100.0f;
+    return v * v;
+}
+
 volatile int g_audio_hold;   /* in-game menu open: output silence, voices and streams stay where they are */
 static void mix(int16_t *dst, int n) {
     static float acc[2 * OUT_FRAMES];
@@ -434,8 +454,9 @@ static void mix(int16_t *dst, int n) {
         }
     }
     LeaveCriticalSection(&g_lock);
+    const float vol = dsound_volume_gain();
     for (int i = 0; i < 2 * n; i++) {
-        float a = acc[i], m = fabsf(a);
+        float a = acc[i] * vol, m = fabsf(a);
         if (m > 0.8f) a = copysignf(0.8f + 0.2f * tanhf((m - 0.8f) / 0.2f), a);   /* soft limit above -2 dB */
         float x = a * 32767.0f;
         dst[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : x);
@@ -626,6 +647,9 @@ int dsound_vcall(X86Context *c, uint32_t va) {
             uint32_t buf = RD32(pk), size = RD32(pk + 4), pdone = RD32(pk + 8), pstat = RD32(pk + 12);
             uint32_t evh = RD32(pk + 16), pctx = RD32(pk + 24);
             if (dslog()) LOG("[dsound] stream %08X Process buf %08X size %X ev %X\n", s->guest, buf, size, evh);
+            if (avlog() && s->callback)
+                LOG("[avsync] %.1f ms stream %08X Process %u bytes, queued %u bytes, %d packets\n", host_ms(), s->guest,
+                    size, s->wr - s->rd, s->qn);
             if (s->qn == STREAM_QUEUE) stream_complete_head(c, s, XMEDIAPACKET_STATUS_SUCCESS);   /* cannot happen */
             EnterCriticalSection(&g_lock);
             if (s->adpcm) {   /* 36-byte blocks per channel -> 64 s16 frames */
@@ -834,6 +858,9 @@ int dsound_hle(X86Context *c, uint32_t va) {
         ret_std(c, 5, 0);
         return 1;
     case 0x328A25: /* HRESULT IDirectSound_SetMixBinHeadroom(this, DWORD bin, DWORD headroom) */
+        if (dslog()) LOG("[dsound] SetMixBinHeadroom bin %u headroom %u\n", ARG(1), ARG(2));
+        ret_std(c, 3, 0);
+        return 1;
     case 0x32A2F4: /* HRESULT IDirectSound_SetDopplerFactor(this, FLOAT, DWORD apply) */
     case 0x32A318: /* HRESULT IDirectSound_SetRolloffFactor(this, FLOAT, DWORD apply) */
     case 0x32A33C: /* HRESULT IDirectSound_SetI3DL2Listener(this, LPCDSI3DL2LISTENER, DWORD apply): no reverb */

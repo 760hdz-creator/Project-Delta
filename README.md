@@ -118,6 +118,7 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Frame rate | 60 fps (the game's own rate, paced to the display) or 30 fps |
 | VSync | On or off |
 | Brightness | 50 to 150 % |
+| Volume | 0 to 100 % (default 70 %) |
 | Render resolution | 1x to 8x the Xbox's 480 lines |
 | Anti-aliasing | FXAA |
 | Texture filtering | Off, 2x to 16x anisotropic |

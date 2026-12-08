@@ -469,6 +469,44 @@ float BrightnessCard(float w)
     return h;
 }
 
+// RC_VOLUME (runtime/src/dsound.c): master volume 0..100, default 70
+float VolumeCard(float w)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float h = S(104);
+    dl->AddRectFilled(p, V(p.x + w, p.y + h), kCard, S(6));
+    dl->AddRect(p, V(p.x + w, p.y + h), Cyan(0.22f), S(6));
+    int vol = 70;
+    const std::string cur = Ini("RC_VOLUME");
+    if (!cur.empty()) vol = atoi(cur.c_str());
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    Text(dl, g_fDisplay, V(p.x + S(12), p.y + S(10)), kText, "Volume", S(0.6f));
+    char v[16];
+    snprintf(v, sizeof v, "%d%%", vol);
+    Text(dl, g_fMonoSm, V(p.x + w - S(12) - TextW(g_fMonoSm, v), p.y + S(13)), Accent(), v);
+    ImGui::SetCursorScreenPos(V(p.x + S(12), p.y + S(38)));
+    ImGui::SetNextItemWidth(w - S(24));
+    if (ImGui::SliderInt("##volume", &vol, 0, 100, "")) {
+        char s[16];
+        snprintf(s, sizeof s, "%d", vol);
+        SetIni("RC_VOLUME", vol == 70 ? "" : s);
+    }
+    if (ImGui::IsItemHovered()) g_overInteractive = true;
+    ImGui::SetCursorScreenPos(V(p.x + S(12), p.y + S(68)));
+    ImGui::PushTextWrapPos(p.x + w - S(12));
+    ImGui::PushFont(g_fUiSm);
+    ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+    ImGui::TextWrapped("Master volume of the game (default 70%%).");
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::PopTextWrapPos();
+    ImGui::SetCursorScreenPos(V(p.x, p.y + h));
+    ImGui::Dummy(V(w, 0));
+    return h;
+}
+
 // ---- file pickers ----
 bool PickFile(char* out, size_t cap, const wchar_t* filter, const wchar_t* title)
 {
@@ -830,7 +868,7 @@ void LeftPanel(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     Panel(dl, a, b, "MENU", "");
-    static const char* names[TabCount] = {"Play", "Display & Graphics", "Controls", "Texture Pack & Mods", "Diagnostics & Updates"};
+    static const char* names[TabCount] = {"Play", "Display & Sound", "Controls", "Texture Pack & Mods", "Diagnostics & Updates"};
     float y = a.y + S(50);
     for (int i = 0; i < TabCount; i++) {
         const ImVec2 p = V(a.x + S(10), y), q = V(b.x - S(10), y + S(36));
@@ -952,7 +990,7 @@ void Grid(ImVec2 a, ImVec2 b, const std::vector<ComboDef>& defs, float& y, float
 void DisplayTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    Panel(dl, a, b, "DISPLAY & GRAPHICS", "VULKAN");
+    Panel(dl, a, b, "DISPLAY, GRAPHICS & SOUND", "VULKAN");
     ImGui::SetCursorScreenPos(V(a.x + S(2), a.y + S(44)));
     ImGui::BeginChild("disp", V(b.x - a.x - S(4), b.y - a.y - S(48)), 0);
     const float colW = (b.x - a.x - S(28) - S(12)) * 0.5f;
@@ -964,6 +1002,11 @@ void DisplayTab(ImVec2 a, ImVec2 b)
     ImGui::SetCursorScreenPos(V(a.x + S(14) + colW + S(12), y - S(116)));
     if (g_display.size() % 2 == 1) BrightnessCard(colW);
     else { ImGui::SetCursorScreenPos(V(a.x + S(14), y)); BrightnessCard(colW); y += S(116); }
+    Text(ImGui::GetWindowDrawList(), g_fMonoSm, V(a.x + S(14), y), kMuted, "SOUND", S(1.0f));
+    y += S(20);
+    ImGui::SetCursorScreenPos(V(a.x + S(14), y));
+    VolumeCard(colW);
+    y += S(116);
     Text(ImGui::GetWindowDrawList(), g_fMonoSm, V(a.x + S(14), y), kMuted, "GRAPHICS", S(1.0f));
     y += S(20);
     Grid(ca, b, g_graphics, y, colW);

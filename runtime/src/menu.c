@@ -52,6 +52,8 @@ extern int hdtex_enabled(void);
 extern volatile int g_fxaa, g_ao;
 extern volatile float g_aniso;
 extern volatile float g_brightness;
+extern volatile int g_volume;
+int dsound_volume(void);
 float gpu_brightness(void);
 int gpu_has_aniso(void);
 extern volatile int g_scale_req;
@@ -127,7 +129,7 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_BRIGHT, IT_INVX, IT_INVY, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO, IT_HD, IT_QUIT, IT_COUNT };
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_BRIGHT, IT_VOLUME, IT_INVX, IT_INVY, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO, IT_HD, IT_QUIT, IT_COUNT };
 static int sel, quit_armed;
 
 static int on_x(void) {
@@ -155,6 +157,7 @@ static const char *item_label(int i, char *buf, size_t n) {
     case IT_FULLSCREEN: snprintf(buf, n, "Fullscreen         < %s >", plat_fullscreen_get() ? "On " : "Off"); return buf;
     case IT_FPS: snprintf(buf, n, "Frame rate         < %d >", g_fps == 30 ? 30 : 60); return buf;
     case IT_BRIGHT: snprintf(buf, n, "Brightness         < %d%% >", (int)(gpu_brightness() * 100 + 0.5f)); return buf;
+    case IT_VOLUME: snprintf(buf, n, "Volume             < %d%% >", dsound_volume()); return buf;
     case IT_INVX: snprintf(buf, n, "Camera left/right  < %s >", on_x() ? "Inverted" : "Normal  "); return buf;
     case IT_INVY: snprintf(buf, n, "Camera up/down     < %s >", on_y() ? "Inverted" : "Normal  "); return buf;
     case IT_SCALE: snprintf(buf, n, "Supersampling      < %dx >", gpu_scale()); return buf;
@@ -193,6 +196,16 @@ static int item_change(int i, int dir) {
         char val[8];
         snprintf(val, sizeof val, "%.2f", b / 100.0);
         ini_set("RC_BRIGHTNESS", b == 100 ? "" : val);
+        break;
+    }
+    case IT_VOLUME: {   /* 0..100 % in steps of 10 (default 70) */
+        int v = dsound_volume() + (dir < 0 ? -10 : 10);
+        if (v > 100) v = 100;
+        if (v < 0) v = 0;
+        g_volume = v;
+        char val[8];
+        snprintf(val, sizeof val, "%d", v);
+        ini_set("RC_VOLUME", v == 70 ? "" : val);
         break;
     }
     case IT_INVX: g_invert_x = !on_x(); ini_set("RC_INVERTX", g_invert_x ? "1" : ""); break;

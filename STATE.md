@@ -287,3 +287,19 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - README comparisons: RC_SHOTAB=1 + RC_SHOT=600 + RC_SHOTRANGE: frame N with the pack, N+1 without (same moment).
 - The PS2 "double DXT5 alpha" step in create_hd (Project Underground packs) now runs only in picture mode
   (hdtex_exact()); Delta's PC pack alpha is 0-255 already.
+
+## Volume, no console, intro audio findings (2026-12-07 ~7:15 PM)
+- Master volume RC_VOLUME 0..100 (default 70, gain (v/100)^2 = -6 dB): dsound.c output stage, F1 menu item,
+  launcher "Display & Sound" tab (Volume card under DISPLAY). Mix trims RC_MIXSFX/VOICE/MUSIC now default 0 (were
+  THUG's -4/+3/+4). GEO_04A gameplay: median RMS -22.1 -> -31.2 dBFS, peak 0.99 -> 0.44 (limiter no longer hit).
+- tools/build.py: dev builds (out/delta.exe) are GUI subsystem too, no console window; logs still reach the
+  redirected stderr (gm.ps1 / audiotest.ps1 logs OK). Player builds (rc_build.py) already were.
+- Intro movie audio choppy (pre-existing): LECIntro.xmv = 11 s, 3 stereo Xbox ADPCM tracks (5.1), played as 3 PCM
+  44.1 kHz streams (cb 002D3198, 2 packets). The run takes ~17 s; the player calls Process only every 400-900 ms
+  with 30-85 ms of audio, so each stream runs dry (RC_AVSYNCLOG=1 logs "Process ... queued" / "ran dry").
+  Profile (RC_PROF): the host thread is mostly idle in sched_run, i.e. every guest thread waits; not CPU-bound.
+  Tried and reverted (no effect): completing movie packets 200 ms early; polling stream completions from the DPC
+  thread. Next: find what the player (main thread 8F001E40) waits on during the intro (RC_THREADDUMP=1, module
+  of the idle RIP), e.g. a timer/vblank/APU-time pacing mismatch.
+- Open: "level audio before the main menu" (no non-movie stream is audible during the intro in a no-input boot;
+  the 48 kHz stream 01090FA0 that starts at the end of the intro is the menu music); laser sound quality.
