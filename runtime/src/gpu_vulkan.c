@@ -510,13 +510,26 @@ typedef struct {
     uint32_t last_frame;               /* last drawn to or sampled */
     uint32_t drawn_frame, sum_frame;   /* guest_sum taken / checked in this frame */
     uint64_t guest_sum;                /* guest memory under it when it was drawn (rt_overwritten) */
+    uint64_t serial;                   /* order of the last draw into it, over both sets */
 } Surface;
-typedef struct { uint32_t addr; int w, h; Img depth; VkImageView dview; uint32_t last_frame; } ZSurface;   /* w, h: allocated (grows only) */   /* dview: depth aspect only (shadow maps) */
+typedef struct { uint32_t addr; int w, h; Img depth; VkImageView dview; uint32_t last_frame; uint64_t serial; } ZSurface;   /* w, h: allocated (grows only) */   /* dview: depth aspect only (shadow maps) */
 /* Kamino (PRO) keeps 15 character shadow textures and 12 screen buffers, and redraws one shadow a frame. With 16 slots,
  * freed by the last draw, shadows still in use were dropped and came back black: floors and walls flickered. */
 #define MAX_RTS 64
-static Surface rts[MAX_RTS]; static int n_rts;
-static ZSurface zss[8]; static int n_zss;
+/* two sets, for temporal upscaling (fx_up.h): 0 at the scene's size, 1 at full size. Without it only set 0 is used */
+static int rt_set;
+static Surface rts_[2][MAX_RTS]; static int n_rts_[2];
+static ZSurface zss_[2][8]; static int n_zss_[2];
+#define rts rts_[rt_set]
+#define n_rts n_rts_[rt_set]
+#define zss zss_[rt_set]
+#define n_zss n_zss_[rt_set]
+static uint64_t rt_serial;
+static int up_mode;                   /* RC_UPSCALE 4..7 (fx_up.h), 0 = no temporal upscaling */
+static int up_go;                     /* the last 3D scene can be upscaled: the next frame starts in set 0 */
+static float scale_small, scale_full; /* render scales of the two sets */
+static float mo_jx, mo_jy;            /* this frame's shift of the scene, host pixels */
+static int has_memreq2;
 static Surface *cur_rt;
 static ZSurface *cur_zs;
 static int rendering;                 /* inside vkCmdBeginRendering */
@@ -571,7 +584,7 @@ static Surface *fx_rt;
 static int fx_done;
 static int ms_start(void);
 static int ms_wanted(void) {
-    return g_msaa > 1 && !ms_failed && !fx_done && cur_zs && cur_rt->w >= 320 && cur_rt->h >= 200 && (!fx_rt || fx_rt == cur_rt) ? g_msaa : 1;
+    return g_msaa > 1 && !up_mode && !ms_failed && !fx_done && cur_zs && cur_rt->w >= 320 && cur_rt->h >= 200 && (!fx_rt || fx_rt == cur_rt) ? g_msaa : 1;
 }
 
 static void begin_rendering(void) {
@@ -615,13 +628,31 @@ static void begin_rendering(void) {
     dst_ok = 0;
     rendering = 1; r_rt = cur_rt; r_zs = cur_zs; r_hw = cur_rt->hw; r_hh = cur_rt->hh;
     VkViewport vp = {0, 0, (float)cur_rt->hw, (float)cur_rt->hh, 0, 1};
+    if ((mo_jx != 0 || mo_jy != 0) && rt_set == 0 && !fx_done && cur_zs && cur_rt->w >= 320 && cur_rt->h >= 200 && (!fx_rt || fx_rt == cur_rt)) { vp.x = mo_jx; vp.y = mo_jy; }
     vkCmdSetViewport(CMD(), 0, 1, &vp);
     set_clip_scissor();
 }
 
-static Surface *find_rt(uint32_t addr) {
-    for (int i = 0; i < n_rts; i++) if (rts[i].addr == addr && rts[i].color.img) return &rts[i];
+static Surface *find_rt_in(int set, uint32_t addr) {
+    for (int i = 0; i < n_rts_[set]; i++) if (rts_[set][i].addr == addr && rts_[set][i].color.img) return &rts_[set][i];
     return NULL;
+}
+static Surface *find_rt(uint32_t addr) {   /* the one drawn to last, of either set */
+    Surface *a = find_rt_in(rt_set, addr), *b = find_rt_in(!rt_set, addr);
+    return !a ? b : b && b->serial > a->serial ? b : a;
+}
+/* the surface was last drawn to in the other set: its picture, at this one's size, before more is drawn over it */
+static void rt_bring(Surface *s) {
+    Surface *o = find_rt_in(!rt_set, s->addr);
+    if (!o || o->serial <= s->serial) return;
+    end_rendering();
+    barrier(CMD(), &o->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(CMD(), &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const float so = rt_set ? scale_small : scale_full;
+    int gw = o->aw < s->aw ? o->aw : s->aw, gh = o->ah < s->ah ? o->ah : s->ah;
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)((float)gw * so + 0.5f), (int)((float)gh * so + 0.5f), 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {HP(gw), HP(gh), 1}}};
+    vkCmdBlitImage(CMD(), o->color.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->color.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
 }
 
 static void clear_image(Img *im, VkImageAspectFlags aspect) {
@@ -637,7 +668,7 @@ static void clear_image(Img *im, VkImageAspectFlags aspect) {
 }
 
 static Surface *get_rt(uint32_t addr, int w, int h) {
-    Surface *s = find_rt(addr);
+    Surface *s = find_rt_in(rt_set, addr);
     if (s && s->w == w && s->h == h) return s;
     if (s && w <= s->aw && h <= s->ah) {   /* clip changed within the allocation (cutscene letterbox 640x420/480) */
         s->w = w; s->h = h; s->hw = HP(w); s->hh = HP(h);
@@ -653,7 +684,7 @@ static Surface *get_rt(uint32_t addr, int w, int h) {
         } else s = &rts[n_rts++];
     }
     img_destroy_later(&s->color);
-    s->drawn_frame = s->sum_frame = 0;
+    s->drawn_frame = s->sum_frame = 0; s->serial = 0;
     s->addr = addr; s->w = s->aw = w; s->h = s->ah = h; s->hw = HP(w); s->hh = HP(h);
     if (!img_create(&s->color, s->hw, s->hh, 1, VK_FORMAT_R8G8B8A8_UNORM,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -698,6 +729,7 @@ static uint64_t rt_sum(const Surface *s) {
 }
 static void rt_drawn(Surface *s) {
     s->last_frame = frame_no;
+    s->serial = ++rt_serial;
     if (s->drawn_frame != frame_no) { s->drawn_frame = s->sum_frame = frame_no; s->guest_sum = rt_sum(s); }
 }
 static int rt_overwritten(Surface *s) {
@@ -738,6 +770,7 @@ static int select_targets(void) {
     uint32_t caddr = (nv2a_dma_base(KREG(K_DMA_COLOR)) + KREG(K_COLOR_OFFSET)) & 0x03FFFFFF;
     cur_rt = get_rt(caddr, w, h);
     if (!cur_rt) return 0;
+    if (up_mode) rt_bring(cur_rt);
     rt_drawn(cur_rt);
     if (is_front_buffer(caddr)) last_fb = cur_rt;
     uint32_t zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
@@ -745,7 +778,7 @@ static int select_targets(void) {
     if (zfmt) {
         uint32_t zaddr = (nv2a_dma_base(KREG(K_DMA_ZETA)) + KREG(K_ZETA_OFFSET)) & 0x03FFFFFF;
         cur_zs = get_zs(zaddr, w, h);
-        if (cur_zs) cur_zs->last_frame = frame_no;
+        if (cur_zs) { cur_zs->last_frame = frame_no; cur_zs->serial = rt_serial; }
     }
     return 1;
 }
@@ -1263,8 +1296,10 @@ static VkImageView tex_view(TexEntry *e) {
 
 /* stage i -> image view (or 0); *rect = linear texture (unnormalized coordinates) */
 static ZSurface *find_zs(uint32_t addr) {
-    for (int i = 0; i < n_zss; i++) if (zss[i].addr == addr && zss[i].depth.img) return &zss[i];
-    return NULL;
+    ZSurface *z = NULL;
+    for (int k = 0; k < 2; k++)
+        for (int i = 0; i < n_zss_[k]; i++) if (zss_[k][i].addr == addr && zss_[k][i].depth.img && (!z || zss_[k][i].serial > z->serial)) z = &zss_[k][i];
+    return z;
 }
 
 /* ---- cube maps (texture format bit 2): 6 faces, each a swizzled (or DXT) mip chain; faces 128-byte aligned (as
@@ -1909,7 +1944,26 @@ static int vk_init(void) {
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
     f13.shaderDemoteToHelperInvocation = VK_TRUE;   /* discard in SPIR-V 1.6; every 1.3 device has it */
-    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
+    VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
+    VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
+    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
+    {   /* what AMD's and NVIDIA's libraries use where the card has it: they look at the card, not at what was turned on */
+        VkPhysicalDeviceVulkan13Features h13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceVulkan12Features h12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &h13};
+        VkPhysicalDeviceVulkan11Features h11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &h12};
+        VkPhysicalDeviceFeatures2 h2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &h11};
+        vkGetPhysicalDeviceFeatures2(pdev, &h2);
+        f13.subgroupSizeControl = h13.subgroupSizeControl; f13.computeFullSubgroups = h13.computeFullSubgroups; f13.maintenance4 = h13.maintenance4;
+        f12.bufferDeviceAddress = h12.bufferDeviceAddress; f12.timelineSemaphore = h12.timelineSemaphore; f12.shaderFloat16 = h12.shaderFloat16;
+        f12.descriptorIndexing = h12.descriptorIndexing; f12.shaderSubgroupExtendedTypes = h12.shaderSubgroupExtendedTypes;
+        f12.shaderStorageBufferArrayNonUniformIndexing = h12.shaderStorageBufferArrayNonUniformIndexing;
+        f12.descriptorBindingPartiallyBound = h12.descriptorBindingPartiallyBound;
+        f11.storageBuffer16BitAccess = h11.storageBuffer16BitAccess;
+        f2.features.shaderInt16 = h2.features.shaderInt16;
+        f2.features.shaderStorageImageExtendedFormats = h2.features.shaderStorageImageExtendedFormats;
+        f2.features.shaderStorageImageReadWithoutFormat = h2.features.shaderStorageImageReadWithoutFormat;
+        f2.features.shaderStorageImageWriteWithoutFormat = h2.features.shaderStorageImageWriteWithoutFormat;
+    }
     {   /* NV2A does not clip against the depth range (xemu enables depth clamp too) */
         VkPhysicalDeviceFeatures have;
         vkGetPhysicalDeviceFeatures(pdev, &have);
@@ -1931,8 +1985,20 @@ static int vk_init(void) {
     }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, qfam, 1, &prio};
-    const char *dexts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, 0, 1, dexts, 0};
+    const char *dexts[16] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    uint32_t n_dexts = 1;
+    {   /* parts of Vulkan 1.1 to 1.3 that AMD's library calls by their older names */
+        static const char *const want[] = {"VK_KHR_get_memory_requirements2", "VK_KHR_dedicated_allocation", "VK_EXT_subgroup_size_control", "VK_KHR_synchronization2"};
+        uint32_t ne = 0;
+        vkEnumerateDeviceExtensionProperties(pdev, NULL, &ne, NULL);
+        VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
+        if (ep && vkEnumerateDeviceExtensionProperties(pdev, NULL, &ne, ep) >= 0)
+            for (int k = 0; k < 4; k++)
+                for (uint32_t i = 0; i < ne; i++)
+                    if (!strcmp(ep[i].extensionName, want[k])) { dexts[n_dexts++] = want[k]; if (!k) has_memreq2 = 1; break; }
+        free(ep);
+    }
+    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, 0, n_dexts, dexts, 0};
     VKC(vkCreateDevice(pdev, &dci, 0, &dev));
     volkLoadDevice(dev);
     vkGetDeviceQueue(dev, qfam, 0, &queue);
@@ -2040,7 +2106,7 @@ void gpu_init(void) {
     g_fxaa = getenv("RC_FXAA") && *getenv("RC_FXAA") == '1';
     g_ao = getenv("RC_AO") && *getenv("RC_AO") == '1';
     if (getenv("RC_SCALE") && *getenv("RC_SCALE")) { scale_user = (float)atoi(getenv("RC_SCALE")); if (scale_user < 1) scale_user = 1; if (scale_user > 8) scale_user = 8; }
-    g_scale = scale_user;
+    g_scale = scale_small = scale_full = scale_user;
     picture_read();
 #ifdef _WIN32
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -2072,6 +2138,9 @@ static void argb_to_f4(uint32_t c, float *o) {
  * Read again when a setting changes (g_set_gen, rc_setting in menu.c). */
 extern volatile int g_set_gen;
 void rc_setseq(uint32_t frame);
+static int up_seen;                  /* this frame had a 3D scene that can be upscaled */
+static int up_available(void);
+static int pic_cols;                 /* host columns, as pic_lines */
 static int up_nis, pic_gen = -1, pic_lines;   /* pic_lines: host lines the game's picture fills in the window */
 static float pic_pp[8];
 static float env_pct(const char *name, float lo, float hi) {
@@ -2084,8 +2153,12 @@ static void picture_read(void) {
     const char *e = getenv("RC_UPSCALE");
     int m = e ? atoi(e) : 0, nis = m >= 8 && m <= 10;
     if (nis) m -= 7;
+    int t = m >= 4 && m <= 7 ? m : 0;     /* FSR 3 */
+    if (t && gpu_ok == 1 && !up_available()) { t = 0; m -= 4; }   /* then FSR 1 */
+    up_mode = t;
+    if (t) m = t - 4;
     if (m < 1 || m > 3) m = 0;
-    up_nis = nis; up_ratio = k[m]; up_bias = m;
+    up_nis = nis; up_ratio = t == 4 ? 1.0f : k[m]; up_bias = m;
     pic_pp[0] = env_pct("RC_SHARPEN", 0, 1);
     pic_pp[2] = (e = getenv("RC_CRT")) && *e == '1';
     pic_pp[3] = 480;
@@ -2095,10 +2168,17 @@ static void picture_read(void) {
     pic_pp[7] = m > 0 && m < 5 ? (float)m : 0;
     pic_gen = g_set_gen;
 }
+/* the full size of temporal upscaling: every line and column of the window (the game's picture is 4:3, stretched) */
+static float up_full(void) {
+    float a = (float)pic_lines / 480.f, b = (float)pic_cols / (float)(g_disp_w ? g_disp_w : 640);
+    if (b > a) a = b;
+    return !pic_lines ? scale_user : a < 1 ? 1 : a > 8 ? 8 : a;
+}
 static float scale_wanted(void) {
     if (pic_gen != g_set_gen) picture_read();
     if (!up_ratio || !pic_lines) return scale_user;
-    int lines = (int)((float)pic_lines / up_ratio / 2.f + 0.5f) * 2;   /* even */
+    if (up_mode && up_ratio == 1) return up_full();
+    int lines = (int)((up_mode ? up_full() * 480.f : (float)pic_lines) / up_ratio / 2.f + 0.5f) * 2;   /* even */
     if (lines < 240) lines = 240;
     if (lines > 480 * 8) lines = 480 * 8;
     return (float)lines / 480.f;
@@ -2124,6 +2204,8 @@ typedef struct {
 } FxView;
 static int fx_debug(void);
 #include "fx_light.h"
+static int g_blur, g_mo_set;              /* RC_BLUR; a setting read with g_set_gen needs motion vectors */
+#define g_motion (g_mo_set || up_mode)
 static volatile int g_fx_lit, g_fx_fog;   /* RC_FX, RC_FOG, read with g_set_gen */
 static float fx_fogc[3];                  /* the game's own fog colour in the last fogged draw */
 static VkPipeline fx_pipe_light, fx_pipe_keep;
@@ -2135,6 +2217,10 @@ static void fx_settings(void) {
     g_fx_lit = a && *a == '1';
     g_fx_fog = b ? atoi(b) : 0;
     if (g_fx_fog < 0 || g_fx_fog > 2) g_fx_fog = 0;
+    const char *bl = getenv("RC_BLUR");
+    g_blur = bl ? atoi(bl) : 0;
+    if (g_blur < 0 || g_blur > 2) g_blur = 0;
+    g_mo_set = g_blur || (fx_debug() >= 8 && fx_debug() <= 10);
     const char *m = getenv("RC_MSAA");
     int n = m ? atoi(m) : 1;
     VkSampleCountFlags can = pprops.limits.framebufferColorSampleCounts & pprops.limits.framebufferDepthSampleCounts & pprops.limits.framebufferStencilSampleCounts;
@@ -2153,12 +2239,14 @@ static Img fx_color, fx_ao;
 static int fx_w, fx_h, fx_aw, fx_ah;
 
 static int fx_debug(void) {
-    static int d = -1;
-    if (d < 0) { const char *e = getenv("RC_FXDEBUG"); d = e ? atoi(e) : 0; }
+    static int d, gen = -1;
+    if (gen != g_set_gen) { gen = g_set_gen; const char *e = getenv("RC_FXDEBUG"); d = e ? atoi(e) : 0; }
     return d;
 }
 
-static VkPipeline fx_pipeline_n(VkFormat fmt, const uint32_t *code, size_t size, int samples) {   /* samples > 1: with depth (ms_start) */
+static VkPipeline fx_pipeline_n(VkFormat fmt, const uint32_t *code, size_t size, int samples) {   /* samples > 1: with depth (ms_start); -1: one sample, with depth */
+    const int deep = samples != 1;
+    if (samples < 1) samples = 1;
     VkShaderModule vs = 0, fs = 0;
     VkPipeline p = 0;
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, sizeof spv_touch_vert, spv_touch_vert};
@@ -2177,7 +2265,7 @@ static VkPipeline fx_pipeline_n(VkFormat fmt, const uint32_t *code, size_t size,
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = (VkSampleCountFlagBits)samples;
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    if (samples > 1) { ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_ALWAYS; }
+    if (deep) { ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_ALWAYS; }
     VkPipelineColorBlendAttachmentState ba = {0};
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -2186,7 +2274,7 @@ static VkPipeline fx_pipeline_n(VkFormat fmt, const uint32_t *code, size_t size,
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, 0, 0, 2, dyn};
     VkPipelineRenderingCreateInfo pr = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     pr.colorAttachmentCount = 1; pr.pColorAttachmentFormats = &fmt;
-    if (samples > 1) pr.depthAttachmentFormat = pr.stencilAttachmentFormat = depth_fmt;
+    if (deep) pr.depthAttachmentFormat = pr.stencilAttachmentFormat = depth_fmt;
     VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &pr};
     ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp;
     ci.pRasterizationState = &rs; ci.pMultisampleState = &ms; ci.pDepthStencilState = &ds; ci.pColorBlendState = &cb;
@@ -2198,6 +2286,7 @@ static VkPipeline fx_pipeline_n(VkFormat fmt, const uint32_t *code, size_t size,
 }
 
 static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) { return fx_pipeline_n(fmt, code, size, 1); }
+static VkPipeline fx_pipeline_z(VkFormat fmt, const uint32_t *code, size_t size) { return fx_pipeline_n(fmt, code, size, -1); }
 
 static int fx_init(void) {
     VkDescriptorSetLayoutBinding b[7] = {
@@ -2444,8 +2533,64 @@ static int fx_merge_depth(void) {
 }
 static void fx_before_clear(uint32_t flags) {
     if (!(flags & 1) || fx_done || fx_failed || !fx_rt || fx_rt != cur_rt || fx_zs != cur_zs || !fx_zs || !fx_zs->dview) return;
-    if (!g_ao && !g_fx_lit && !g_fx_fog) return;
+    if (!g_ao && !g_fx_lit && !g_fx_fog && !g_motion) return;
     fx_merge_depth();
+}
+
+#include "fx_motion.h"
+#include "fx_up.h"
+
+static void color_copy(VkCommandBuffer cb, Img *from, Img *to, int w, int h) {
+    barrier(cb, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
+    vkCmdCopyImage(cb, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(cb, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+}
+
+/* RC_BLUR, and the views of the motion vectors (RC_FXDEBUG=8 vectors, 9 this frame against the last one moved by them, 10
+ * the same without moving: 9 must be much darker than 10) */
+static int pic_img(Img *im, int *iw, int *ih, int w, int h);
+static void fx_blur(VkCommandBuffer cb, Frame *f, Surface *s, int w, int h, VkDescriptorImageInfo depth, float zA, float zB) {
+    int view = fx_debug() >= 8 ? fx_debug() : 0;
+    VkDeviceSize o;
+    FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o);
+    if (!u || (mo_reset && !view)) return;
+    memset(u, 0, sizeof *u);
+    u->zp[0] = zA; u->zp[1] = zB;
+    u->rt[0] = (float)w; u->rt[1] = (float)h; u->rt[2] = 1.f / (float)w; u->rt[3] = 1.f / (float)h;
+    u->opt[0] = g_blur == 2 ? 0.5f : 0.25f; u->opt[1] = (float)view; u->opt[2] = (float)w * 0.05f;
+    static Img own; static int own_w, own_h;          /* after upscaling: the picture is larger than fx_color */
+    Img *col = &fx_color;
+    if (fx_w != w || fx_h != h) {
+        if (!pic_img(&own, &own_w, &own_h, w, h)) return;
+        col = &own;
+    }
+    color_copy(cb, &s->color, col, w, h);
+    VkImageView hist = col->view;
+    if (view >= 9) {
+        if (mo_hwh[0] != w || mo_hwh[1] != h) {
+            img_destroy_later(&mo_hist);
+            if (!img_create(&mo_hist, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) { mo_hwh[0] = 0; return; }
+            mo_hwh[0] = w; mo_hwh[1] = h;
+        }
+        barrier(cb, &mo_hist, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        hist = mo_hist.view;
+    }
+    VkDescriptorImageInfo t[3] = {{fx_linear, mo_img.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                  {fx_linear, col->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {fx_linear, hist, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkDescriptorImageInfo more[3] = {depth, t[1], t[1]};
+    VkRect2D all = {{0, 0}, {(uint32_t)w, (uint32_t)h}};
+    fx_more = more;
+    fx_pass(mo_blur, s->color.view, w, h, all, o, t);
+    fx_more = NULL;
+    if (view >= 9) {
+        barrier(cb, col, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrier(cb, &mo_hist, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)w, (uint32_t)h, 1}};
+        vkCmdCopyImage(cb, col->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mo_hist.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    }
 }
 
 static void fx_apply(void) {
@@ -2469,11 +2614,13 @@ static void fx_apply(void) {
         for (int k = 1; k < v->ncand; k++) if (v->cand[k].n > v->cand[b].n) b = k;
         if (v->ncand) { memcpy(v->proj, v->cand[b].p, sizeof v->proj); v->ok = 1; }
     }
-    int fxaa = g_fxaa != 0, ao = 0, deep = 0;
+    int fxaa = g_fxaa != 0 && !up_mode, ao = 0, deep = 0;
     for (int i = 0; i < fx_nviews; i++) deep |= fx_views[i].ok && z && z->dview;
     ao = g_ao != 0 && deep;
     int one = fx_nviews == 1 && deep, lit = g_fx_lit && one, foggy = g_fx_fog && one;   /* split screen: without light and fog */
-    if (!fxaa && !ao && !lit && !foggy) { fxl_reset(); return; }
+    int moving = g_motion && one;
+    if (up_mode && one) { up_go = up_seen = up_available(); if (!up_go) pic_gen = -1; }
+    if (!fxaa && !ao && !lit && !foggy && !moving) { fxl_reset(); return; }
     if (!fx_pl && !fx_init()) { fx_failed = 1; LOG("[gpu] post-processing pipelines failed: off\n"); return; }
     Frame *f = &frames[fi];
     int d = g_scale >= 4 ? (int)g_scale / 2 : 1;   /* occlusion at about 960 lines whatever the render scale */
@@ -2482,7 +2629,7 @@ static void fx_apply(void) {
     if (!fx_color.img || fx_w != w || fx_h != h) {
         img_destroy_later(&fx_color);
         if (!img_create(&fx_color, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) { fx_failed = 1; return; }
+                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) { fx_failed = 1; return; }
         fx_w = w; fx_h = h;
     }
     if (ao && (!fx_ao.img || fx_aw != aw || fx_ah != ah)) {
@@ -2527,7 +2674,8 @@ static void fx_apply(void) {
     VkDescriptorImageInfo t[3] = {white, white, white};
     VkDescriptorImageInfo more[3] = {white, white, white};
     VkDescriptorImageInfo dt = {depth_sampler, z ? z->dview : 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    if (deep && fx_kz_on && fx_merge_depth()) dt.imageView = fx_kz[fx_kz_at].view;
+    const float *pj = fx_views[0].proj;
+    if (deep && (fx_kz_on || up_mode) && fx_merge_depth()) dt.imageView = fx_kz[fx_kz_at].view;
     if (deep) t[0] = dt;
     if (deep) barrier(cb, &z->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (ub0 && (lit || foggy)) fx_light(cb, f, ub0, area[0], t[0], lit, foggy, more);
@@ -2548,6 +2696,16 @@ static void fx_apply(void) {
     for (int k = 0; k < fx_nviews; k++) fx_pass(fx_pipe_post, s->color.view, w, h, area[k], uoff[k], t);
     fx_more = NULL;
     fxl_reset();
+    int mv = moving && mo_run(cb, dt, w, h, g_scale, pj[4], pj[5]);
+    if (up_mode && rt_set == 0 && z && z->dview) {
+        int ow = (int)((float)s->aw * scale_full + 0.5f), oh = (int)((float)s->ah * scale_full + 0.5f);
+        barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        int up = mv && fx_kz_on && up_run(cb, &s->color, &fx_kz[fx_kz_at], w, h, ow, oh, pj[4], pj[5], 2 * atanf((float)s->ah * 0.5f / pj[1]));
+        Surface *b = up_switch(s, z, up ? &up_out : &s->color);
+        if (!b) { LOG("[up] full-size surface failed\n"); up_failed = 1; pic_gen = -1; return; }
+        s = b; w = ow; h = oh;
+    }
+    if (mv && (g_blur || fx_debug() >= 8)) fx_blur(cb, f, s, w, h, dt, pj[4], pj[5]);
 }
 
 /* the view being drawn (the current surface clip) */
@@ -2567,7 +2725,7 @@ static FxView *fx_view(void) {
 /* called for each draw with its targets selected */
 static void fx_watch(const float (*v)[4], uint32_t nv, uint32_t ni) {
     fx_settings();
-    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog && g_msaa < 2) || fx_done) return;
+    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog && !g_motion && g_msaa < 2) || fx_done) return;
     if (fx_rt && fx_rt != cur_rt) {   /* the scene is read into another surface: it is finished */
         for (int i = 0; i < 4; i++) {
             if (!(KREG(K_TEX_CONTROL0(i)) >> 30 & 1)) continue;
@@ -2668,7 +2826,11 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     }
     if (!select_targets()) return;
     if ((KREG(K_TRANSFORM_MODE) & 3) != 2 && (KREG(K_DEPTH_MASK) & 1) && cur_zs && cur_rt->w >= 320) world_drawn = 1;
-    fx_watch(v, nv, ni);
+    {
+        int set = rt_set;
+        fx_watch(v, nv, ni);
+        if (set != rt_set && !select_targets()) return;   /* the scene ended here: this draw goes to the full-size set */
+    }
     Frame *f = &frames[fi];
 
     /* uniforms */
@@ -3089,6 +3251,8 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         if ((ss == 1 || (ss == 2 && (frame_no & 1))) && (u->tmode[0] == 4 || u->tmode[1] == 4 || u->tmode[2] == 4 || u->tmode[3] == 4)) return;
     }
     vkCmdDrawIndexed(cb, ni, 1, 0, 0, 0);
+    if (g_motion && !fx_done && fx_rt == cur_rt && !vprog && topo == KTOPO_TRIS && (KREG(K_DEPTH_MASK) & 1) && (KREG(K_COLOR_MASK) & 0x010101))
+        mo_note(v, nv, idx, ni, voff, ioff);
 }
 
 /* ================================================================ clear / flip */
@@ -3430,7 +3594,7 @@ static Img *picture_pass(VkCommandBuffer cb, Frame *f, Img *src, int w, int h, i
     static int bw, bh, fw, fh, failed, said = -1;
     *cw = w; *ch = h;
     if (pic_gen != g_set_gen) picture_read();
-    int up = up_ratio > 0 && (float)dh > (float)h * 1.02f, look = pic_pp[0] > 0 || pic_pp[2] > 0 || pic_pp[5] != 0 || pic_pp[6] != 0 || pic_pp[7] > 0;
+    int up = up_ratio > 0 && !up_mode && (float)dh > (float)h * 1.02f, look = pic_pp[0] > 0 || pic_pp[2] > 0 || pic_pp[5] != 0 || pic_pp[6] != 0 || pic_pp[7] > 0;
     if (failed || (!up && !look) || dw < 16 || dh < 16) return src;
     end_rendering();
     if (!fx_pl && !fx_init()) { failed = 1; return src; }
@@ -3643,7 +3807,7 @@ static void submit_and_present(Surface *s) {
             else if (wa > sa) dw = (int)(dh * sa + 0.5f); else dh = (int)(dw / sa + 0.5f);
             int dx = ((int)sc_ext.width - dw) / 2, dy = ((int)sc_ext.height - dh) / 2;
             int cw, ch;
-            pic_lines = dh;
+            pic_lines = dh; pic_cols = dw;
             Img *pic = gamma_pass(cb, f, downsample(cb, s, dw, dh, &cw, &ch), cw, ch), *shown = picture_pass(cb, f, pic, cw, ch, dw, dh, &cw, &ch);
             barrier(cb, shown, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkImage src = shown->img;
@@ -3787,18 +3951,23 @@ static void submit_and_present(Surface *s) {
  * all of them each frame). Called right after a submit, so the new command buffer uses none of them yet. */
 static void scale_apply(float want) {
     vkDeviceWaitIdle(dev);
-    for (int i = 0; i < n_rts; i++) img_destroy_later(&rts[i].color);
-    for (int i = 0; i < n_zss; i++) {
-        if (zss[i].dview) vkDestroyImageView(dev, zss[i].dview, 0);
-        img_destroy_later(&zss[i].depth);
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < n_rts_[k]; i++) img_destroy_later(&rts_[k][i].color);
+        for (int i = 0; i < n_zss_[k]; i++) {
+            if (zss_[k][i].dview) vkDestroyImageView(dev, zss_[k][i].dview, 0);
+            img_destroy_later(&zss_[k][i].depth);
+        }
+        n_rts_[k] = n_zss_[k] = 0;
     }
-    memset(rts, 0, sizeof rts);
-    memset(zss, 0, sizeof zss);
-    n_rts = n_zss = 0;
+    memset(rts_, 0, sizeof rts_);
+    memset(zss_, 0, sizeof zss_);
     cur_rt = r_rt = fx_rt = ms_rt = last_present = last_fb = NULL;
     cur_zs = r_zs = fx_zs = NULL;
-    LOG("[gpu] render scale %.3f -> %.3f\n", (double)g_scale, (double)want);
-    g_scale = want;
+    LOG("[gpu] render scale %.3f -> %.3f\n", (double)scale_small, (double)want);
+    g_scale = scale_small = want;
+    scale_full = up_mode ? up_full() : want;
+    if (up_mode) LOG("[up] full size: render scale %.3f\n", (double)scale_full);
+    rt_set = up_go = 0;
 }
 
 static double st_busy[2]; static uint32_t st_busy_n[2];
@@ -3873,7 +4042,11 @@ static void flip_impl(uint32_t addr) {
             sum[0] = sum[1] = cnt[0] = cnt[1] = 0;
         }
     }
-    if (fx_rt && fx_rt == s && !fx_done) fx_apply();   /* no HUD this frame */
+    if (fx_rt && fx_rt == s && !fx_done) {   /* no HUD this frame */
+        int set = rt_set;
+        fx_apply();
+        if (set != rt_set) { s = cur_rt; last_present = s; }
+    }
     fxl_reset();
     fx_rt = NULL; fx_zs = NULL;
     fx_nviews = fx_done = fx_kz_on = 0;
@@ -3885,7 +4058,19 @@ static void flip_impl(uint32_t addr) {
         float want = scale_wanted();
         held = want == seen ? held + 1 : 0;
         seen = want;
-        if (want != g_scale && (held >= 8 || !up_ratio)) scale_apply(want);
+        static int mode_seen;
+        if ((want != scale_small || mode_seen != up_mode || (up_mode && scale_full != up_full())) && (held >= 8 || !up_ratio)) { mode_seen = up_mode; scale_apply(want); }
+        /* temporal upscaling: which set the next frame starts in, and how far its scene is shifted */
+        if (!up_seen) up_go = 0;
+        up_seen = 0;
+        rt_set = up_mode && !up_go;
+        g_scale = rt_set ? scale_full : scale_small;
+        mo_jx = mo_jy = 0;
+        if (up_mode && up_go) {
+            static uint32_t nj;
+            uint32_t k = nj++ % (uint32_t)(up_phases ? up_phases : 8) + 1;
+            mo_jx = up_halton(k, 2) - 0.5f; mo_jy = up_halton(k, 3) - 0.5f;
+        }
     }
     {   /* worst frame time (flip to flip) and frames over 25 ms since the last log line: stutter */
         static uint64_t last;
