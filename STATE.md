@@ -336,15 +336,19 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   60.0 fps with and without the pack (worst frame about 20 ms). RC_SHOT runs show ~36 fps: that is the dump itself.
 - The other maps and multiplayer have not been looked at with the pack. tools/package.py was not run after its edit.
 
-## Open: Kamino corridor lighting flicker (2026-12-16)
-- PRO after the cockpit scene (Kaminoan in front of the round training tunnels): floor, wall and console pieces lose
-  their light and go black for single frames, different pieces each frame. NOT the pack: also with RC_HDTEX unset
-  (frames 4200 / 4201 in one run: 0.0% / 6.7% black pixels). Cause not found.
+## Fixed: Kamino corridor lighting flicker (2026-12-16)
+- Floor, walls and console went black for single frames in PRO. Cause: rts[] had 16 slots and evicted by last DRAW. The
+  scene has 15 character shadow textures (128x128, multiplied over the surfaces, blend 306/300) plus 12 screen buffers, and
+  the game redraws one shadow a frame, so shadows in use were dropped and came back black (each about 140 times).
+- Fix in gpu_vulkan.c: MAX_RTS 64, sampling counts as use, and a surface whose guest memory changed since it was drawn is
+  dropped (rt_overwritten; logged; has not triggered in a test yet). Corridor frames 5968-6018: no jumps, was about 40.
+- Debug: RC_DRAWLOG=N RC_DRAWLOGN=count logs count frames, with a hash and mean of every vertex attribute per draw. A
+  screenshot's number is one higher than the logged frame's.
 
 ## Graphics settings from Project Gauntlet (started 2026-12-16)
 Plan agreed with the user: batch 1 filters, 2 MSAA / enhanced lighting / fog / HDR / field of view, 3 FSR 3 / DLSS / frame
 generation / motion blur / Reflex (needs motion vectors), 4 ray and path tracing, materials, water. Then HD movies (8 XMV
-files in game/Movies, not Bink). Fix the Kamino flicker before batch 2.
+files in game/Movies, not Bink).
 - Batch 1 DONE: RC_UPSCALE (1-3 FSR 1, 8-10 NIS, Gauntlet's numbers), RC_SHARPEN, RC_CRT, RC_CONTRAST, RC_COLOR, RC_MOOD,
   RC_GPU=<part of the name>, Quality presets. gpu_vulkan.c picture_read / scale_wanted / picture_pass; shaders easu, nis,
   picture.frag. The passes cover the whole picture, HUD included, at the size shown.

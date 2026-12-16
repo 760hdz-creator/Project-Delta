@@ -483,10 +483,15 @@ typedef struct {
     uint32_t addr; int w, h, hw, hh;   /* active guest size (clip) and its host size */
     int aw, ah;                        /* allocated guest size: grows only; a smaller clip renders into the top-left */
     Img color;
-    uint32_t last_frame;
+    uint32_t last_frame;               /* last drawn to or sampled */
+    uint32_t drawn_frame, sum_frame;   /* guest_sum taken / checked in this frame */
+    uint64_t guest_sum;                /* guest memory under it when it was drawn (rt_overwritten) */
 } Surface;
 typedef struct { uint32_t addr; int w, h; Img depth; VkImageView dview; } ZSurface;   /* w, h: allocated (grows only) */   /* dview: depth aspect only (shadow maps) */
-static Surface rts[16]; static int n_rts;
+/* Kamino (PRO) keeps 15 character shadow textures and 12 screen buffers, and redraws one shadow a frame. With 16 slots,
+ * freed by the last draw, shadows still in use were dropped and came back black: floors and walls flickered. */
+#define MAX_RTS 64
+static Surface rts[MAX_RTS]; static int n_rts;
 static ZSurface zss[8]; static int n_zss;
 static Surface *cur_rt;
 static ZSurface *cur_zs;
@@ -585,13 +590,14 @@ static Surface *get_rt(uint32_t addr, int w, int h) {
     end_rendering();
     if (s) { if (w < s->aw) w = s->aw; if (h < s->ah) h = s->ah; }
     if (!s) {
-        if (n_rts == 16) {
+        if (n_rts == MAX_RTS) {
             int o = 0;
             for (int i = 1; i < n_rts; i++) if (rts[i].last_frame < rts[o].last_frame) o = i;
             s = &rts[o];
         } else s = &rts[n_rts++];
     }
     img_destroy_later(&s->color);
+    s->drawn_frame = s->sum_frame = 0;
     s->addr = addr; s->w = s->aw = w; s->h = s->ah = h; s->hw = HP(w); s->hh = HP(h);
     if (!img_create(&s->color, s->hw, s->hh, 1, VK_FORMAT_R8G8B8A8_UNORM,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -620,6 +626,25 @@ static ZSurface *get_zs(uint32_t addr, int w, int h) {
     clear_image(&z->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     LOG("[gpu] depth surface %08X %dx%d\n", addr, w, h);
     return z;
+}
+
+/* The renderer never writes guest memory, so once the bytes under a surface change the game has loaded something else
+ * there, and the surface is stale. */
+static uint64_t rt_sum(const Surface *s) {
+    uint32_t n = (uint32_t)s->aw * (uint32_t)s->ah * 2;   /* 2: the smallest pixel */
+    if (n > 16384) n = 16384;
+    if (s->addr + n > RAM_SIZE) return 0;
+    return XXH3_64bits(g_mem + s->addr, n);
+}
+static void rt_drawn(Surface *s) {
+    s->last_frame = frame_no;
+    if (s->drawn_frame != frame_no) { s->drawn_frame = s->sum_frame = frame_no; s->guest_sum = rt_sum(s); }
+}
+static int rt_overwritten(Surface *s) {
+    s->last_frame = frame_no;
+    if (s->sum_frame == frame_no) return 0;
+    s->sum_frame = frame_no;
+    return rt_sum(s) != s->guest_sum;
 }
 
 static void surface_size(int *w, int *h) {
@@ -653,7 +678,7 @@ static int select_targets(void) {
     uint32_t caddr = (nv2a_dma_base(KREG(K_DMA_COLOR)) + KREG(K_COLOR_OFFSET)) & 0x03FFFFFF;
     cur_rt = get_rt(caddr, w, h);
     if (!cur_rt) return 0;
-    cur_rt->last_frame = frame_no;
+    rt_drawn(cur_rt);
     if (is_front_buffer(caddr)) last_fb = cur_rt;
     uint32_t zfmt = (KREG(K_SURF_FORMAT) >> 4) & 0xF;
     cur_zs = NULL;
@@ -1323,6 +1348,12 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
     }
     /* render-to-texture: sample the host surface (not while it is the bound target) */
     Surface *s = find_rt(addr);
+    if (s && s != cur_rt && !is_front_buffer(addr) && rt_overwritten(s)) {
+        static int said;
+        if (said++ < 20) LOG("[gpu] render target %08X %dx%d overwritten by the game: dropped\n", addr, s->aw, s->ah);
+        s->addr = 0xFFFFFFFFu; s->last_frame = 0;   /* found by no address; its slot is the next one reused */
+        s = NULL;
+    }
     if (s) {
         if (s == cur_rt) return 0;
         if (*rect) { *tw = s->aw; *th = s->ah; }   /* texel coordinates over the whole (possibly larger) allocation */
@@ -2522,8 +2553,9 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
 
     {   /* RC_DRAWLOG=N: log every draw of frame N (state, first vertices, vertex program) */
         static int dl = -1;
-        if (dl < 0) { const char *e = getenv("RC_DRAWLOG"); dl = e ? atoi(e) : 0; }
-        if ((dl && (int)frame_no == dl) || (g_cap_log_frame && frame_no == g_cap_log_frame)) {
+        static int dn = 1;   /* RC_DRAWLOGN=<count>: that many frames from N on */
+        if (dl < 0) { const char *e = getenv("RC_DRAWLOG"); dl = e ? atoi(e) : 0; if ((e = getenv("RC_DRAWLOGN")) && atoi(e) > 0) dn = atoi(e); }
+        if ((dl && (int)frame_no >= dl && (int)frame_no < dl + dn) || (g_cap_log_frame && frame_no == g_cap_log_frame)) {
             LOG("[draw] #%u f%u topo %d nv %u ni %u mode %u start %u surf %dx%d clip %g..%g comb %X fcw %08X %08X tm %u/%u/%u/%u prog %05X\n",
                 g_draw_idx, frame_no, topo, nv, ni, u->mode[0], u->mode[1], cur_rt->w, cur_rt->h, u->zr[0], u->zr[1], ctl,
                 u->comb[0][1], u->comb[0][2], u->tmode[0], u->tmode[1], u->tmode[2], u->tmode[3], prog);
@@ -2588,6 +2620,19 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
                 if (u->mode[0] != 2)
                     for (int i = 0; i < 4; i++)
                         LOG("[draw]   comp %.9g %.9g %.9g %.9g\n", u->comp[i][0], u->comp[i][1], u->comp[i][2], u->comp[i][3]);
+                {   /* per attribute: a hash of every vertex, and the mean: the same draw in two frames, did its data change? */
+                    static const int at[] = {0, 2, 3, 4, 9, 10};
+                    for (size_t q = 0; q < sizeof at / sizeof *at; q++) {
+                        uint32_t hs = 2166136261u; double sum[4] = {0};
+                        for (uint32_t i = 0; i < nv; i++)
+                            for (int k = 0; k < 4; k++) {
+                                uint32_t w; memcpy(&w, &VA(v, i, at[q])[k], 4);
+                                hs = (hs ^ w) * 16777619u; sum[k] += VA(v, i, at[q])[k];
+                            }
+                        LOG("[draw]   data %d %08X mean %.4g %.4g %.4g %.4g\n", at[q], hs, sum[0] / nv, sum[1] / nv, sum[2] / nv, sum[3] / nv);
+                    }
+                    LOG("[draw]   tex off %08X %08X %08X %08X\n", KREG(K_TEX_OFFSET(0)), KREG(K_TEX_OFFSET(1)), KREG(K_TEX_OFFSET(2)), KREG(K_TEX_OFFSET(3)));
+                }
                 LOG("[draw]   pos range x %g..%g y %g..%g z %g..%g w %g..%g\n", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2],
                     lo[3], hi[3]);
             }
