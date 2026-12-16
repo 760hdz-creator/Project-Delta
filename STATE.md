@@ -411,10 +411,12 @@ files in game/Movies, not Bink).
 - tools/hdtex/movies.py makes one .gtm per XMV (format in its docstring: JPEG pictures and their times). runtime/src/hdmovie.c
   decodes ahead on a thread. The hook on 0x2D4715 (a decoded picture goes to a surface) gives file, time and surface; the
   overlay and the texture path then show the picture of that time. RC_HDMOVIES=<folder> or 0, RC_HDMLOG=1.
-- Our set is in out/hdmovies (3.3 GB, ignored by git, never published). LECIntro was made with the slower BHI model.
-- The extras (main menu, EXTRAS) use the texture path: 469 of 469 recorded pictures of ExtrasAsh were the same picture as
+- Our set is in out/movies, next to delta.exe, where the game finds it by itself (3.3 GB, ignored by git, never published). LECIntro was made with the slower BHI model.
+- The extras (main menu, EXTRAS): 469 of 469 recorded pictures of ExtrasAsh were the same picture as
   the game's. The picture's time is decoder+0xE4 alone; adding the sound correction at +0xC8 put it one or two behind. The
-  other four extras were not opened. Menu_BG is decoded on the title screen but never drawn there, with or without HD.
+  other four extras were not opened. All movies seen so far, the
+  extras too, use the overlay. The texture path ("shown as a texture" in the log) never ran: Menu_BG is decoded on the title
+  screen but its HD picture is not shown anywhere yet.
 - Pressing a button in an extras movie crashed: a native script function was never lifted. The name + function tables in .data
   (0x42F8xx to 0x4330xx: name, function, 0) list 724 of them; the 27 that were missing are in recomp/seeds_extra.txt now.
 - Every movie ran at half speed, which starved its sound. Three causes, all ours:

@@ -2,7 +2,7 @@
 """Upscale the game's movies (game/Movies/*.xmv, 512x512 shown as 4:3) with a super-resolution model, into a folder
 the game loads (RC_HDMOVIES=<folder>, default "movies" next to the exe).
 
-    python tools/hdtex/movies.py game/Movies out/hdmovies --model <file.pth|.safetensors> [--only NAME,NAME]
+    python tools/hdtex/movies.py game/Movies out/movies --model <file.pth|.safetensors> [--only NAME,NAME]
 
 Needs ffmpeg (on PATH, or --ffmpeg <ffmpeg.exe>) and what upscale.py needs: torch (CUDA), spandrel, numpy, Pillow.
 Movies already in the output are skipped. About 10 to 30 pictures a second with a light model such as

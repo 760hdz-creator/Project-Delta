@@ -152,11 +152,16 @@ static void *thread(void *a) { (void)a; run(); return NULL; }
 
 static void open_locked(const char *name) {
     const char *env = getenv("RC_HDMOVIES");
-    char path[512];
+    char path[512], dir[300] = "movies";
+#ifdef _WIN32   /* next to the exe, whatever the working folder is (Linux: it is the exe's folder when installed) */
+    DWORD n_dir = GetModuleFileNameA(NULL, dir, sizeof dir - 8);
+    while (n_dir && dir[n_dir - 1] != '\\') n_dir--;
+    strcpy(dir + n_dir, "movies");
+#endif
     close_locked();
     snprintf(g_name, sizeof g_name, "%s", name);
     if (env && !strcmp(env, "0")) return;
-    snprintf(path, sizeof path, "%s/%s.gtm", env && *env ? env : "movies", name);
+    snprintf(path, sizeof path, "%s/%s.gtm", env && *env ? env : dir, name);
     FILE *f = fopen(path, "rb");
     if (!f) return;
     uint32_t hd[5], n = 0, *t = NULL, *ms = NULL;
