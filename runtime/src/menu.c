@@ -161,7 +161,7 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO,
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FXAA, IT_AO, IT_FX, IT_FOG, IT_ANISO,
        IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HDR, IT_HDRWHITE, IT_HDRHL, IT_HD, IT_QUIT, IT_COUNT };
 /* rows that are only a list of values for one variable; the launcher (installer/ui.cpp) has the same lists */
 typedef struct { int it; const char *label, *key; int n, def; const char *name[8], *val[8]; } Choice;
@@ -169,6 +169,8 @@ static const Choice choices[] = {
     {IT_FOV, "Field of view", "RC_FOV", 6, 0, {"Original", "100", "105", "110", "115", "120"}, {"", "100", "105", "110", "115", "120"}},
     {IT_UPSCALE, "Upscaling", "RC_UPSCALE", 7, 0, {"Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Perform.", "NIS Quality", "NIS Balanced", "NIS Perform."},
      {"", "1", "2", "3", "8", "9", "10"}},
+    {IT_FX, "Lighting", "RC_FX", 2, 0, {"Original", "Enhanced"}, {"", "1"}},
+    {IT_FOG, "Fog", "RC_FOG", 3, 0, {"Original", "Light", "Strong"}, {"", "1", "2"}},
     {IT_SHARPEN, "Sharpening", "RC_SHARPEN", 4, 0, {"Off", "Low", "Medium", "High"}, {"", "30", "60", "100"}},
     {IT_CRT, "CRT look", "RC_CRT", 2, 0, {"Off", "On"}, {"", "1"}},
     {IT_CONTRAST, "Contrast", "RC_CONTRAST", 7, 3, {"-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%"}, {"-30", "-20", "-10", "", "10", "20", "30"}},

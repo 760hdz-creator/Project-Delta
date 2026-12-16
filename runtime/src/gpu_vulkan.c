@@ -1871,7 +1871,8 @@ static int vk_init(void) {
     vkGetPhysicalDeviceProperties(pdev, &pprops);
     vkGetPhysicalDeviceMemoryProperties(pdev, &memprops);
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    f13.dynamicRendering = VK_TRUE;  f13.shaderDemoteToHelperInvocation = VK_TRUE;   /* discard in SPIR-V 1.6; always there in 1.3 */ f13.synchronization2 = VK_TRUE;
+    f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
+    f13.shaderDemoteToHelperInvocation = VK_TRUE;   /* discard in SPIR-V 1.6; every 1.3 device has it */
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
     {   /* NV2A does not clip against the depth range (xemu enables depth clamp too) */
         VkPhysicalDeviceFeatures have;
@@ -2067,21 +2068,40 @@ static float scale_wanted(void) {
     return (float)lines / 480.f;
 }
 
-/* ================================================================ world post-processing (RC_FXAA, RC_AO)
- * One pass over the 3D scene, before the HUD is drawn so that text stays sharp. The HUD is what the game draws from
- * pre-transformed vertices (vertex program, z = w = 0, no depth write). A frame without a HUD (some cutscenes) gets
- * its pass at the flip. The depth range and focal length come from the composite matrix of the frame's own
+/* ================================================================ world post-processing (RC_FXAA, RC_AO, RC_FX, RC_FOG)
+ * One pass over the 3D scene, before the HUD is drawn so that text stays sharp. The game ends the scene by drawing it
+ * into another surface (its glow and colour filters), or with the first flat (orthographic) blended draw on top of it:
+ * the passes run just before either (fx_watch), else at the flip. The depth range and focal length come from the composite matrix of the frame's own
  * perspective draws, so any camera works. RC_FXDEBUG=1 shows the occlusion alone, 2 logs the projections. */
-typedef struct { float proj[4], zp[4], rt[4], opt[4], area[4]; } FxUBO;
+typedef struct {
+    float proj[4], zp[4], rt[4], opt[4], area[4];
+    float up[4], fog[4], fogc[4], par[4], lp[24][4], lc[24][4];   /* fxlight.frag */
+} FxUBO;
 static Surface *fx_rt;          /* world target of this frame, NULL until a 3D draw */
 static ZSurface *fx_zs;
 /* one per surface clip rectangle drawn to this frame: split screen has two, each with its own camera */
 typedef struct {
     int x, y, w, h, ok;         /* guest pixels; ok: proj known */
     float proj[6];              /* fx, fy, cx, cy (guest pixels), depth = [4] + [5] / w */
+    struct { float p[6]; double n; } cand[4];   /* the weapon has its own lens: the one most vertices used is the world's */
+    int ncand;
 } FxView;
+static int fx_debug(void);
+#include "fx_light.h"
+static volatile int g_fx_lit, g_fx_fog;   /* RC_FX, RC_FOG, read with g_set_gen */
+static float fx_fogc[3];                  /* the game's own fog colour in the last fogged draw */
+static VkPipeline fx_pipe_light, fx_pipe_keep;
+static void fx_settings(void) {
+    static int gen = -1;
+    if (gen == g_set_gen) return;
+    gen = g_set_gen;
+    const char *a = getenv("RC_FX"), *b = getenv("RC_FOG");
+    g_fx_lit = a && *a == '1';
+    g_fx_fog = b ? atoi(b) : 0;
+    if (g_fx_fog < 0 || g_fx_fog > 2) g_fx_fog = 0;
+}
 static FxView fx_views[4];
-static int fx_nviews, fx_done, fx_hud, fx_failed;
+static int fx_nviews, fx_done, fx_failed;
 static VkDescriptorSetLayout fx_dsl;
 static VkPipelineLayout fx_pl;
 static VkPipeline fx_pipe_ao, fx_pipe_post, pic_easu, pic_nis, pic_last;
@@ -2133,12 +2153,15 @@ static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) {
 }
 
 static int fx_init(void) {
-    VkDescriptorSetLayoutBinding b[4] = {
+    VkDescriptorSetLayoutBinding b[7] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0}};
-    VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 4, b};
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0},
+        {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0}};
+    VkDescriptorSetLayoutCreateInfo dli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 7, b};
     VKC(vkCreateDescriptorSetLayout(dev, &dli, 0, &fx_dsl));
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &fx_dsl};
     VKC(vkCreatePipelineLayout(dev, &pli, 0, &fx_pl));
@@ -2148,24 +2171,27 @@ static int fx_init(void) {
     VKC(vkCreateSampler(dev, &sci, 0, &fx_linear));
     fx_pipe_ao = fx_pipeline(VK_FORMAT_R8_UNORM, spv_ao_frag, sizeof spv_ao_frag);
     fx_pipe_post = fx_pipeline(VK_FORMAT_R8G8B8A8_UNORM, spv_post_frag, sizeof spv_post_frag);
-    return fx_pipe_ao && fx_pipe_post;
+    fx_pipe_light = fx_pipeline(VK_FORMAT_R16G16B16A16_SFLOAT, spv_fxlight_frag, sizeof spv_fxlight_frag);
+    fx_pipe_keep = fx_pipeline(VK_FORMAT_R32_SFLOAT, spv_fxlight_frag, sizeof spv_fxlight_frag);
+    return fx_pipe_ao && fx_pipe_post && fx_pipe_light && fx_pipe_keep;
 }
 
-/* full-screen triangle into view (w x h), limited to area; t = depth, color, ao */
+/* full-screen triangle into view (w x h), limited to area; t = depth, color, ao; fx_more: light, bloom, fog (post.frag) */
+static const VkDescriptorImageInfo *fx_more;
 static int fx_pass(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, VkDeviceSize uoff, const VkDescriptorImageInfo t[3]) {
     Frame *f = &frames[fi];
     VkDescriptorSet set;
     VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, f->dpool, 1, &fx_dsl};
     if (vkAllocateDescriptorSets(dev, &dai, &set) != VK_SUCCESS) return 0;
     VkDescriptorBufferInfo ub = {f->ubo.buf, 0, sizeof(FxUBO)};
-    VkWriteDescriptorSet wr[4];
+    VkWriteDescriptorSet wr[7];
     memset(wr, 0, sizeof wr);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 7; i++) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstSet = set; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1;
         wr[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-        if (i) wr[i].pImageInfo = &t[i - 1]; else wr[i].pBufferInfo = &ub;
+        if (!i) wr[i].pBufferInfo = &ub; else wr[i].pImageInfo = i < 4 ? &t[i - 1] : fx_more ? &fx_more[i - 4] : &t[1];
     }
-    vkUpdateDescriptorSets(dev, 4, wr, 0, 0);
+    vkUpdateDescriptorSets(dev, 7, wr, 0, 0);
     VkCommandBuffer cb = CMD();
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -2185,6 +2211,131 @@ static int fx_pass(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, 
     return 1;
 }
 
+/* Light, bloom and fog pictures for post.frag (fxlight.frag); u: the constants post.frag will get, filled in here */
+static int fx_target(VkCommandBuffer cb, Img *im, int wh[2], int w, int h) {
+    if (!im->img || wh[0] != w || wh[1] != h) {
+        img_destroy_later(im);
+        wh[0] = wh[1] = 0;
+        if (!img_create(im, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+        wh[0] = w; wh[1] = h;
+    }
+    barrier(cb, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    return 1;
+}
+static Img fl_im[7];   /* light, bloom a, bloom b, wide a, wide b, fog, quarter of the scene */
+static int fl_wh[7][2];
+/* one pass of fxlight.frag: mode and constants into fl_im[to], reading color (and the depth) */
+static int fl_pass(VkCommandBuffer cb, Frame *f, const FxUBO *base, int mode, float a, float b, float c, int to, int w, int h,
+                   VkDescriptorImageInfo depth, VkImageView color) {
+    VkDeviceSize o;
+    FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o);
+    if (!u || !fx_target(cb, &fl_im[to], fl_wh[to], w, h)) return 0;
+    memcpy(u, base, sizeof *u);
+    u->opt[0] = a; u->opt[1] = b; u->opt[2] = c; u->opt[3] = (float)mode;
+    VkDescriptorImageInfo col = {fx_linear, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, t[3] = {depth, col, col};
+    VkRect2D all = {{0, 0}, {(uint32_t)w, (uint32_t)h}};
+    if (!fx_pass(fx_pipe_light, fl_im[to].view, w, h, all, o, t)) return 0;
+    barrier(cb, &fl_im[to], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return 1;
+}
+static void fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDescriptorImageInfo depth, int lit, int foggy, VkDescriptorImageInfo more[3]) {
+    static float k_light = -1, k_bloom, k_haze, k_mist, k_eye;   /* tuning in percent (debug) */
+    if (k_light < 0) {
+        const char *e;
+        k_bloom = (e = getenv("RC_FXBLOOM")) ? (float)atof(e) / 100 : 1;
+        k_haze = (e = getenv("RC_FOGHAZE")) ? (float)atof(e) / 100 : 1;
+        k_mist = (e = getenv("RC_FOGMIST")) ? (float)atof(e) / 100 : 1;
+        k_eye = (e = getenv("RC_FOGEYE")) ? (float)atof(e) : 147;   /* measured: standing on the floor */
+        k_light = (e = getenv("RC_FXLIGHT")) ? (float)atof(e) / 100 : 1;
+    }
+    (void)area;
+    int w = (int)u->rt[0], h = (int)u->rt[1], lines = 480;
+    int d = h / lines < 1 ? 1 : h / lines, lw = w / d, lh = h / d;   /* light and fog at the game's own size: they are smooth */
+    FxUBO c = *u;   /* passes read this copy, u lies in write-combined memory: only written from here on */
+    int n = fxl_finish(c.lp, c.lc);
+    fxl_upward(c.up);
+    c.up[3] = k_eye;
+    c.fog[0] = 0.00009f * k_haze * (float)g_fx_fog; c.fog[1] = 0.0009f * k_mist * (float)g_fx_fog; c.fog[2] = 60; c.fog[3] = 5000;
+    memcpy(c.fogc, fx_fogc, 12);
+    c.fogc[3] = (float)n;
+    if (fx_debug() && frame_no % 120 == 0) {
+        LOG("[fx] f%u: %d lights, up %.2f %.2f %.2f (%d directions), fog colour %.2f %.2f %.2f\n", frame_no, n, c.up[0], c.up[1], c.up[2], fxl_nup,
+            c.fogc[0], c.fogc[1], c.fogc[2]);
+        for (int i = 0; i < n && i < 6; i++)
+            LOG("[fx]   at %.0f %.0f %.0f radius %.0f colour %.2f %.2f %.2f\n", c.lp[i][0], c.lp[i][1], c.lp[i][2], c.lp[i][3], c.lc[i][0], c.lc[i][1], c.lc[i][2]);
+    }
+    VkImageView scene = fx_color.view;
+    barrier(cb, &fx_color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    int qw = w / 4 < 1 ? 1 : w / 4, qh = h / 4 < 1 ? 1 : h / 4;
+#define VIEW(i) (VkDescriptorImageInfo){fx_linear, fl_im[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+    if (lit) {
+        if (n && fl_pass(cb, f, &c, 1, (float)w / (float)lw, 0, 0, 0, lw, lh, depth, scene)) { c.par[0] = k_light; more[0] = VIEW(0); }
+        if (k_bloom > 0) {   /* quarter size, then 1/4 of the game's lines at any render scale, so the halo keeps its width */
+            int bw = 180, bh = 120;
+            if (fl_pass(cb, f, &c, 2, 1.f / (float)qw, 1.f / (float)qh, 0.7f, 6, qw, qh, depth, scene) &&
+                fl_pass(cb, f, &c, 2, 1.f / (float)bw, 1.f / (float)bh, -1, 1, bw, bh, depth, fl_im[6].view) &&
+                fl_pass(cb, f, &c, 3, 1.f / (float)bw, 0, 0, 2, bw, bh, depth, fl_im[1].view) &&
+                fl_pass(cb, f, &c, 3, 0, 1.f / (float)bh, 0, 1, bw, bh, depth, fl_im[2].view)) { c.par[1] = 0.6f * k_bloom; more[1] = VIEW(1); }
+        }
+    }
+    if (foggy) {
+        int bw = 45, bh = 30;
+        if (fl_pass(cb, f, &c, 2, 1.f / (float)qw, 1.f / (float)qh, -1, 6, qw, qh, depth, scene) &&
+            fl_pass(cb, f, &c, 2, 1.f / 180, 1.f / 120, -1, 1 + 1, 180, 120, depth, fl_im[6].view) &&
+            fl_pass(cb, f, &c, 2, 1.f / (float)bw, 1.f / (float)bh, -1, 3, bw, bh, depth, fl_im[2].view) &&
+            fl_pass(cb, f, &c, 3, 1.f / (float)bw, 0, 0, 4, bw, bh, depth, fl_im[3].view) &&
+            fl_pass(cb, f, &c, 3, 0, 1.f / (float)bh, 0, 3, bw, bh, depth, fl_im[4].view) &&
+            fl_pass(cb, f, &c, 4, (float)w / (float)lw, 0, 0, 5, lw, lh, depth, fl_im[3].view)) { c.par[2] = 1; more[2] = VIEW(5); }
+    }
+#undef VIEW
+    c.par[3] = (float)fx_debug();
+    memcpy(u, &c, sizeof c);
+}
+
+/* The game clears the depth buffer between the world and the weapon in your hands, so at the end of the scene it knows
+ * the weapon only. Before each such clear what it holds goes into fx_kz; the passes read the last picture of the two:
+ * the current depth where something was drawn since, the kept one elsewhere. */
+static Img fx_kz[2];
+static int fx_kz_wh[2][2], fx_kz_at, fx_kz_on;
+static int fx_merge_depth(void) {
+    Frame *f = &frames[fi];
+    int w = HP(fx_rt->aw), h = HP(fx_rt->ah), to = fx_kz_on ? !fx_kz_at : 0;
+    if (HP(fx_zs->w) < w) w = HP(fx_zs->w);
+    if (HP(fx_zs->h) < h) h = HP(fx_zs->h);
+    if (!fx_pl && !fx_init()) { fx_failed = 1; return 0; }
+    end_rendering();
+    VkCommandBuffer cb = CMD();
+    Img *im = &fx_kz[to];
+    if (!im->img || fx_kz_wh[to][0] != w || fx_kz_wh[to][1] != h) {
+        img_destroy_later(im);
+        fx_kz_wh[to][0] = fx_kz_wh[to][1] = 0;
+        if (!img_create(im, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+        fx_kz_wh[to][0] = w; fx_kz_wh[to][1] = h;
+    }
+    VkDeviceSize o;
+    FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o);
+    if (!u) return 0;
+    memset(u, 0, sizeof *u);
+    u->opt[3] = 5;
+    barrier(cb, &fx_zs->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(cb, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkDescriptorImageInfo old = {depth_sampler, fx_kz_on ? fx_kz[fx_kz_at].view : white_tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo t[3] = {{depth_sampler, fx_zs->dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, old, old};
+    VkRect2D all = {{0, 0}, {(uint32_t)w, (uint32_t)h}};
+    if (!fx_pass(fx_pipe_keep, im->view, w, h, all, o, t)) return 0;
+    barrier(cb, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (fx_debug() && frame_no % 120 == 0) LOG("[fx] f%u: depth kept, %dx%d\n", frame_no, w, h);
+    fx_kz_at = to; fx_kz_on = 1;
+    return 1;
+}
+static void fx_before_clear(uint32_t flags) {
+    if (!(flags & 1) || fx_done || fx_failed || !fx_rt || fx_rt != cur_rt || fx_zs != cur_zs || !fx_zs || !fx_zs->dview) return;
+    if (!g_ao && !g_fx_lit && !g_fx_fog) return;
+    fx_merge_depth();
+}
+
 static void fx_apply(void) {
     Surface *s = fx_rt;
     ZSurface *z = fx_zs;
@@ -2200,9 +2351,17 @@ static void fx_apply(void) {
         n++; none += !ok;
         if (n % 300 == 0) { LOG("[fx] frame %u: %u of 300 passes without a projection\n", frame_no, none); none = 0; }
     }
-    int fxaa = g_fxaa != 0, ao = 0;
-    for (int i = 0; i < fx_nviews; i++) ao |= g_ao != 0 && fx_views[i].ok && z && z->dview;
-    if (!fxaa && !ao) return;
+    for (int i = 0; i < fx_nviews; i++) {
+        FxView *v = &fx_views[i];
+        int b = 0;
+        for (int k = 1; k < v->ncand; k++) if (v->cand[k].n > v->cand[b].n) b = k;
+        if (v->ncand) { memcpy(v->proj, v->cand[b].p, sizeof v->proj); v->ok = 1; }
+    }
+    int fxaa = g_fxaa != 0, ao = 0, deep = 0;
+    for (int i = 0; i < fx_nviews; i++) deep |= fx_views[i].ok && z && z->dview;
+    ao = g_ao != 0 && deep;
+    int one = fx_nviews == 1 && deep, lit = g_fx_lit && one, foggy = g_fx_fog && one;   /* split screen: without light and fog */
+    if (!fxaa && !ao && !lit && !foggy) { fxl_reset(); return; }
     if (!fx_pl && !fx_init()) { fx_failed = 1; LOG("[gpu] post-processing pipelines failed: off\n"); return; }
     Frame *f = &frames[fi];
     int d = g_scale >= 4 ? (int)g_scale / 2 : 1;   /* occlusion at about 960 lines whatever the render scale */
@@ -2228,16 +2387,19 @@ static void fx_apply(void) {
     }
     VkDeviceSize uoff[4];
     VkRect2D area[4];
+    FxUBO *ub0 = NULL;
     for (int k = 0; k < fx_nviews; k++) {
         const FxView *v = &fx_views[k];
         FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &uoff[k]);
         if (!u) return;
+        memset(u, 0, sizeof *u);
         for (int i = 0; i < 4; i++) u->proj[i] = v->proj[i] * (float)g_scale;
         u->zp[0] = v->proj[4]; u->zp[1] = v->proj[5]; u->zp[2] = radius; u->zp[3] = strength;
         area[k] = (VkRect2D){{HP(v->x), HP(v->y)}, {(uint32_t)(HP(v->x + v->w) - HP(v->x)), (uint32_t)(HP(v->y + v->h) - HP(v->y))}};
         u->area[0] = (float)area[k].offset.x; u->area[1] = (float)area[k].offset.y;
         u->area[2] = u->area[0] + (float)area[k].extent.width; u->area[3] = u->area[1] + (float)area[k].extent.height;
         u->rt[0] = (float)w; u->rt[1] = (float)h; u->rt[2] = 1.0f / (float)w; u->rt[3] = 1.0f / (float)h;
+        ub0 = u;
         u->opt[0] = (float)d; u->opt[1] = (float)fxaa; u->opt[2] = (float)(ao && v->ok); u->opt[3] = fx_debug() == 1;
     }
 
@@ -2251,10 +2413,14 @@ static void fx_apply(void) {
     barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkDescriptorImageInfo white = {blit_sampler, white_tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo t[3] = {white, white, white};
+    VkDescriptorImageInfo more[3] = {white, white, white};
+    VkDescriptorImageInfo dt = {depth_sampler, z ? z->dview : 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    if (deep && fx_kz_on && fx_merge_depth()) dt.imageView = fx_kz[fx_kz_at].view;
+    if (deep) t[0] = dt;
+    if (deep) barrier(cb, &z->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (ub0 && (lit || foggy)) fx_light(cb, f, ub0, area[0], t[0], lit, foggy, more);
     if (ao) {
-        barrier(cb, &z->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         barrier(cb, &fx_ao, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        t[0] = (VkDescriptorImageInfo){depth_sampler, z->dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         for (int k = 0; k < fx_nviews; k++) {
             if (!fx_views[k].ok) continue;
             int x0 = area[k].offset.x / d, y0 = area[k].offset.y / d;
@@ -2266,7 +2432,10 @@ static void fx_apply(void) {
         t[2] = (VkDescriptorImageInfo){blit_sampler, fx_ao.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     }
     t[1] = (VkDescriptorImageInfo){fx_linear, fx_color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    fx_more = more;
     for (int k = 0; k < fx_nviews; k++) fx_pass(fx_pipe_post, s->color.view, w, h, area[k], uoff[k], t);
+    fx_more = NULL;
+    fxl_reset();
 }
 
 /* the view being drawn (the current surface clip) */
@@ -2284,23 +2453,30 @@ static FxView *fx_view(void) {
 }
 
 /* called for each draw with its targets selected */
-static void fx_watch(const float (*v)[4]) {
-    if ((!g_fxaa && !g_ao) || fx_done || !cur_zs || cur_rt->w < 320 || cur_rt->h < 200) return;   /* not the shadow maps */
+static void fx_watch(const float (*v)[4], uint32_t nv, uint32_t ni) {
+    fx_settings();
+    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog) || fx_done) return;
+    if (fx_rt && fx_rt != cur_rt) {   /* the scene is read into another surface: it is finished */
+        for (int i = 0; i < 4; i++) {
+            if (!(KREG(K_TEX_CONTROL0(i)) >> 30 & 1)) continue;
+            uint32_t fw = KREG(K_TEX_FORMAT(i));
+            if (((nv2a_dma_base(KREG((fw & 3) == 2 ? K_DMA_B : K_DMA_A)) + KREG(K_TEX_OFFSET(i))) & 0x03FFFFFF) == fx_rt->addr) { fx_apply(); return; }
+        }
+    }
+    if (!cur_zs || cur_rt->w < 320 || cur_rt->h < 200) return;   /* not the shadow maps */
     int vprog = (KREG(K_TRANSFORM_MODE) & 3) == 2, zwrite = KREG(K_DEPTH_MASK) & 1;
-    if (vprog && !zwrite && VA(v, 0, 0)[2] == 0 && VA(v, 0, 0)[3] == 0) {   /* HUD */
-        if (fx_rt == cur_rt) fx_apply(); else fx_hud = 1;
-        return;
-    }
-    if (!zwrite) return;
-    if (vprog) {
-        if (VA(v, 0, 0)[3] != 0) fx_view();
-        return;
-    }
+    if (vprog) return;
     /* composite rows: x, y = screen (guest pixels) times w, z = depth (Z-buffer units) times w, w = view distance */
     double r[4][4], rr = 0, dz = 0, dx = 0, dy = 0, fx = 0, fy = 0;
     for (int i = 0; i < 16; i++) r[i / 4][i % 4] = kf(K_COMPOSITE + i * 4);
     for (int j = 0; j < 3; j++) { rr += r[3][j] * r[3][j]; dz += r[2][j] * r[3][j]; dx += r[0][j] * r[3][j]; dy += r[1][j] * r[3][j]; }
-    if (rr < 1e-12) return;   /* not a perspective matrix */
+    if (rr < 1e-12) {   /* flat: the HUD, or a fade. The sky's quads blend 0 / 1: they only write depth */
+        int b = KREG(K_BLEND_EN) & 1;
+        if (fx_rt == cur_rt && b && (KREG(K_COLOR_MASK) & 0x010101) && !((KREG(K_BLEND_SFACTOR) & 0xFFFF) == 0 && (KREG(K_BLEND_DFACTOR) & 0xFFFF) == 1)) fx_apply();
+        return;
+    }
+    if (KREG(K_FOG_ENABLE) & 1) { uint32_t c = KREG(K_FOG_COLOR); fx_fogc[0] = (c & 255) / 255.f; fx_fogc[1] = (c >> 8 & 255) / 255.f; fx_fogc[2] = (c >> 16 & 255) / 255.f; }
+    if (!zwrite && !fx_rt) return;
     FxView *vw = fx_view();
     if (!vw) return;
     for (int j = 0; j < 3; j++) {
@@ -2315,8 +2491,13 @@ static void fx_watch(const float (*v)[4]) {
         LOG("[fx] f%u rt %08X %dx%d focal %.1f %.1f centre %.1f %.1f depth %.7f %+.4f / w, far %.0f\n", frame_no, cur_rt->addr, cur_rt->w,
             cur_rt->h, p[0], p[1], p[2], p[3], p[4], p[5], p[4] != 1 ? p[5] / (1 - p[4]) : 0.0);
     if (!(p[5] < 0) || !(p[4] > 0.5) || !(p[0] > 1) || !(p[1] > 1)) return;
-    for (int i = 0; i < 6; i++) vw->proj[i] = (float)p[i];
-    vw->ok = 1;
+    int k = 0;
+    while (k < vw->ncand && !(fabs(vw->cand[k].p[0] / p[0] - 1) < 0.004 && fabs(vw->cand[k].p[1] / p[1] - 1) < 0.004)) k++;
+    if (k < 4) {
+        if (k == vw->ncand) { vw->ncand++; vw->cand[k].n = 0; for (int i = 0; i < 6; i++) vw->cand[k].p[i] = (float)p[i]; }
+        if (zwrite) vw->cand[k].n += nv;
+    }
+    if (g_fx_lit || g_fx_fog) fxl_draw(v, nv, ni, r, dx / rr, dy / rr, p[0], p[1]);
 }
 
 static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t *idx, uint32_t ni) {
@@ -2375,7 +2556,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     }
     if (!select_targets()) return;
     if ((KREG(K_TRANSFORM_MODE) & 3) != 2 && (KREG(K_DEPTH_MASK) & 1) && cur_zs && cur_rt->w >= 320) world_drawn = 1;
-    fx_watch(v);
+    fx_watch(v, nv, ni);
     Frame *f = &frames[fi];
 
     /* uniforms */
@@ -2803,6 +2984,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
 static void clear_impl(uint32_t flags) {
     if (!ready()) return;
     if (!select_targets()) return;
+    fx_before_clear(flags);
     begin_rendering();
     uint32_t h = KREG(K_CLEAR_RECT_H), v = KREG(K_CLEAR_RECT_V);
     int x0 = h & 0xFFF, x1 = (h >> 16) & 0xFFF, y0 = v & 0xFFF, y1 = (v >> 16) & 0xFFF;
@@ -3180,7 +3362,7 @@ static void overlay_draw(VkCommandBuffer cb, Frame *f, Surface *s) {
         if (ov_img.img) img_destroy_later(&ov_img);
         memset(&ov_img, 0, sizeof ov_img);
         if (!img_create(&ov_img, o.w, o.h, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
             ov_w = ov_h = 0;
             return;
         }
@@ -3382,8 +3564,8 @@ static void submit_and_present(Surface *s) {
     static uint32_t shot_from, shot_to = UINT32_MAX;   /* RC_SHOTRANGE=<first>,<last> frame (debug) */
     static int range_init;
     if (!range_init++) { const char *r = getenv("RC_SHOTRANGE"); if (r) sscanf(r, "%u,%u", &shot_from, &shot_to); }
-    int shoot = (s && g_cap_shoot) || s && shot_every > 0 && frame_no >= shot_from && frame_no <= shot_to &&
-                (frame_no % (uint32_t)shot_every == 0 || (hd_shot_ab > 0 && frame_no % (uint32_t)shot_every == 1));
+    int shoot = (s && g_cap_shoot) || (s && shot_every > 0 && frame_no >= shot_from && frame_no <= shot_to &&
+                (frame_no % (uint32_t)shot_every == 0 || (hd_shot_ab > 0 && frame_no % (uint32_t)shot_every == 1)));
     int out = shot_out && img != UINT32_MAX, shw = out ? (int)sc_ext.width : s ? s->hw : 0;
     int shh = out ? (int)sc_ext.height : s ? s->hh : 0;
     int deep = out && sc_fmt == VK_FORMAT_R16G16B16A16_SFLOAT;   /* 16-bit float pixels */
@@ -3579,9 +3761,10 @@ static void flip_impl(uint32_t addr) {
             sum[0] = sum[1] = cnt[0] = cnt[1] = 0;
         }
     }
-    if (fx_rt && fx_rt == s && !fx_done && !fx_hud) fx_apply();   /* no HUD this frame */
+    if (fx_rt && fx_rt == s && !fx_done) fx_apply();   /* no HUD this frame */
+    fxl_reset();
     fx_rt = NULL; fx_zs = NULL;
-    fx_nviews = fx_done = fx_hud = 0;
+    fx_nviews = fx_done = fx_kz_on = 0;
     submit_and_present(s);
     if (g_scale_req) { scale_user = (float)g_scale_req; g_scale_req = 0; }
     {

@@ -231,6 +231,12 @@ void InitSettings()
           {"6x  2880 lines", "6"}, {"8x  3840 lines", "8"}}},
         {"RC_ANISO", "Texture Filtering", "Anisotropic filtering keeps floors and walls sharp at an angle.",
          {{"16x anisotropic (default)", ""}, {"8x", "8"}, {"4x", "4"}, {"2x", "2"}, {"Off (bilinear)", "0"}}},
+        {"RC_FX", "Lighting", "Enhanced: blaster bolts, sparks and explosions light what is around them, and bright parts glow.",
+         {{"Original (default)", ""}, {"Enhanced", "1"}}},
+        {"RC_FOG", "Fog", "Extra haze in the distance and mist over the floor, in the colours of the place.",
+         {{"Original (default)", ""}, {"Light", "1"}, {"Strong", "2"}}},
+        {"RC_FOV", "Field of View", "How wide the game sees. The zoom of the weapons stays as it was.",
+         {{"Original (default)", ""}, {"100", "100"}, {"105", "105"}, {"110", "110"}, {"115", "115"}, {"120", "120"}}},
     };
     const std::vector<Choice> percent = {{"-30%", "-30"}, {"-20%", "-20"}, {"-10%", "-10"}, {"0 (default)", ""}, {"+10%", "10"}, {"+20%", "20"}, {"+30%", "30"}};
     g_picture = {
@@ -240,6 +246,12 @@ void InitSettings()
          {{"Original (default)", ""}, {"Warm", "1"}, {"Cold", "2"}, {"Grim", "3"}, {"Vivid", "4"}}},
         {"RC_CONTRAST", "Contrast", "The difference between light and dark.", percent},
         {"RC_COLOR", "Colour Strength", "Paler or stronger colours.", percent},
+        {"RC_HDR", "HDR", "For HDR screens with HDR switched on in Windows. On other screens it changes nothing.",
+         {{"Off (default)", ""}, {"On", "1"}}},
+        {"RC_HDRWHITE", "HDR Paper White", "How bright plain white is in HDR.",
+         {{"Auto (default)", ""}, {"100 nits", "100"}, {"150 nits", "150"}, {"200 nits", "200"}, {"250 nits", "250"}, {"300 nits", "300"}}},
+        {"RC_HDRHL", "HDR Highlights", "How far lamps, bolts and the sun go beyond white in HDR.",
+         {{"Medium (default)", ""}, {"Off", "0"}, {"Strong", "2"}}},
     };
 }
 std::string Ini(const char* key) { return core::IniGet(SettingsDir(), key); }

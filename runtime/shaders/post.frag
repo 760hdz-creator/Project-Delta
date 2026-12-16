@@ -7,10 +7,15 @@ layout(std140, set = 0, binding = 0) uniform P {
     vec4 rt;
     vec4 opt;
     vec4 area;
+    vec4 up, fog, fogc;   // see fxlight.frag
+    vec4 par;             // x: lights, y: bloom strength (0 = off), z: fog on, w: debug view (RC_FXDEBUG 3 light, 4 bloom, 5 fog, 6 height)
 } p;
 layout(set = 0, binding = 1) uniform sampler2D depth_tex;
 layout(set = 0, binding = 2) uniform sampler2D color_tex;   // copy of the scene, linear filter
 layout(set = 0, binding = 3) uniform sampler2D ao_tex;
+layout(set = 0, binding = 4) uniform sampler2D light_tex;
+layout(set = 0, binding = 5) uniform sampler2D bloom_tex;
+layout(set = 0, binding = 6) uniform sampler2D fog_tex;
 layout(location = 0) out vec4 o_color;
 
 vec3 rgb(vec2 px) { return textureLod(color_tex, clamp(px, p.area.xy + 0.5, p.area.zw - 0.5) * p.rt.zw, 0.0).rgb; }
@@ -66,10 +71,53 @@ float ao(ivec2 c) {
     return wt > 0.0 ? sum / wt : 1.0;
 }
 
+// a half or quarter size picture enlarged along the depth edges
+vec4 grow(sampler2D t, ivec2 c) {
+    ivec2 n = textureSize(t, 0);
+    vec2 q = gl_FragCoord.xy * p.rt.zw * vec2(n) - 0.5, f = fract(q), k = p.rt.xy / vec2(n);
+    float w = lin(c), ws = 0.0;
+    vec4 s = vec4(0);
+    for (int i = 0; i < 4; i++) {
+        ivec2 o = ivec2(i & 1, i >> 1), a = clamp(ivec2(floor(q)) + o, ivec2(0), n - 1);
+        vec2 l = mix(1.0 - f, f, vec2(o));
+        float g = (l.x * l.y + 0.001) / (0.02 + abs(lin(ivec2((vec2(a) + 0.5) * k)) - w) / w);
+        s += texelFetch(t, a, 0) * g;
+        ws += g;
+    }
+    return s / ws;
+}
+
 void main() {
     ivec2 c = ivec2(gl_FragCoord.xy);
     vec4 src = texelFetch(color_tex, c, 0);
     vec3 col = p.opt.y != 0.0 ? fxaa(gl_FragCoord.xy) : src.rgb;
     float occ = p.opt.z != 0.0 ? ao(c) : 1.0;
-    o_color = vec4(p.opt.w != 0.0 ? vec3(occ) : col * occ, src.a);   // alpha kept: the HUD may blend with it
+    int view = int(p.par.w);
+    vec3 bs = col * occ, lt = vec3(0), bl = vec3(0);
+    vec4 fg = vec4(0, 0, 0, 1);
+    if (p.par.x > 0.0) {
+        lt = grow(light_tex, c).rgb * p.par.x;
+        // soft-capped by the headroom a pixel has: bright walls keep their texture instead of turning white
+        vec3 ad = bs * lt + lt * 0.03;
+        float lb = dot(bs, vec3(0.299, 0.587, 0.114)), la = dot(ad, vec3(0.299, 0.587, 0.114)), hr = max(0.92 - lb, 0.0);
+        if (la > 1e-4) bs += ad * (hr > 1e-4 ? hr * (1.0 - exp(-la / hr)) / la : 0.0);
+    }
+    if (p.par.y > 0.0) {
+        bl = textureLod(bloom_tex, gl_FragCoord.xy * p.rt.zw, 0.0).rgb * p.par.y;
+        float m = max(bl.r, max(bl.g, bl.b));
+        if (m > 1e-4) bl *= 0.3 * (1.0 - exp(-m / 0.3)) / m;   // a halo, never a white-out
+        bl *= 1.0 - clamp(bs, 0.0, 1.0);                       // screen: what is white already stays as it is
+    }
+    if (p.par.z > 0.0) fg = grow(fog_tex, c);
+    vec3 r = bs * fg.a + fg.rgb + bl;
+    if (p.opt.w != 0.0) r = vec3(occ);
+    if (view == 3) r = lt;
+    if (view == 4) r = bl;
+    if (view == 5) r = fg.rgb;
+    if (view == 6) {   // height under (red) and over (green) the eye, 500 units = full
+        float w = lin(c);
+        float h = dot(p.up.xyz, vec3((vec2(c) + 0.5 - p.proj.zw) / p.proj.xy * w, w));
+        r = vec3(clamp(-h / 500.0, 0.0, 1.0), clamp(h / 500.0, 0.0, 1.0), fract(w / 1000.0));
+    }
+    o_color = vec4(r, src.a);   // alpha kept: the HUD may blend with it
 }
