@@ -413,8 +413,9 @@ files in game/Movies, not Bink).
   overlay and the texture path then show the picture of that time. RC_HDMOVIES=<folder> or 0, RC_HDMLOG=1.
 - Our set is in out/movies, next to delta.exe, where the game finds it by itself (3.3 GB, ignored by git, never published). LECIntro was made with the slower BHI model.
 - The extras (main menu, EXTRAS): 469 of 469 recorded pictures of ExtrasAsh were the same picture as
-  the game's. The picture's time is decoder+0xE4 alone; adding the sound correction at +0xC8 put it one or two behind. The
-  other four extras were not opened. All movies seen so far, the
+  the game's. The picture's time is decoder+0xE4 alone; adding the sound correction at +0xC8 put it one or two behind. All
+  five extras play and show their HD pictures, checked for the first 17 to 22 s. In ExtrasInterview the game's own picture
+  trails its clock by one after a late-picture skip near 1.1 s, so the HD picture, which follows the clock, is 1/30 s early. All movies seen so far, the
   extras too, use the overlay. The texture path ("shown as a texture" in the log) never ran: Menu_BG is decoded on the title
   screen but its HD picture is not shown anywhere yet.
 - Pressing a button in an extras movie crashed: a native script function was never lifted. The name + function tables in .data
