@@ -1,0 +1,207 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_nonuniform_qualifier : require
+// Ray traced lighting (fx_rt.h): for each pixel the light of the frame's glowing sprites with real shadows, how open the place is
+// (occlusion), and the light its surroundings send (bounced light). Everything is in view space as fxlight.frag has it: x right,
+// y down, z into the screen. Noisy: rtdn.comp smooths it.
+layout(local_size_x = 8, local_size_y = 8) in;
+struct Draw { uint vbase, ibase, stride, slots; uint tex, flags, aref, pad; };   // slots: a byte each: texture 0's coordinates, colour, normal, texture 1's; 255 = constant
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(std140, set = 0, binding = 1) uniform P {
+    vec4 proj;    // focal x, y and centre x, y, host pixels
+    vec4 zp;      // depth = x + y / w; z: host pixels per output pixel; w: a weapon is in front (depth buffer 2)
+    vec4 size;    // host width, height; output width, height
+    vec4 ao;      // reach, rays, strength
+    vec4 gi;      // reach, rays (0 = none), strength, bounces
+    vec4 misc;    // lights, frame, statistics on, rays per light
+    vec4 lp[24];  // position, radius
+    vec4 lc[24];  // colour, w: size of the emitter
+} u;
+layout(set = 0, binding = 2) uniform sampler2D depth_tex;
+layout(set = 0, binding = 3) uniform sampler2D weapon_tex;   // the depth buffer as it is at the end: only what came after the game cleared it
+layout(set = 0, binding = 4) uniform sampler2D color_tex;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D o_light;    // rgb, a: openness
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D o_surf;     // normal, view distance
+layout(std430, set = 0, binding = 7) readonly buffer D { Draw d[]; };
+layout(std430, set = 0, binding = 8) readonly buffer V { vec4 v[]; };
+layout(std430, set = 0, binding = 9) readonly buffer I { uint ix[]; };
+layout(std430, set = 0, binding = 10) buffer S { uint n, hit, close1, close5, nearer, farther; } st;
+layout(std430, set = 0, binding = 11) readonly buffer X { vec4 xf[]; };     // three rows per draw: its vertices to view space
+layout(set = 0, binding = 12) uniform sampler2D tex[512];
+
+uint seed;
+float rnd() { seed = seed * 747796405u + 2891336453u; uint w = ((seed >> ((seed >> 28) + 4u)) ^ seed) * 277803737u; return float((w >> 22) ^ w) / 4294967296.0; }
+
+vec3 pos(ivec2 c) {
+    c = clamp(c, ivec2(0), ivec2(u.size.xy) - 1);
+    float z = texelFetch(depth_tex, c, 0).x, w = z >= 1.0 ? 1e6 : u.zp.y / min(z - u.zp.x, -1e-7);
+    return vec3((vec2(c) + 0.5 - u.proj.zw) / u.proj.xy * w, w);
+}
+vec4 attr(Draw q, uint i, uint which) {
+    uint s = q.slots >> (which * 8u) & 255u;
+    const uint at[4] = uint[4](9u, 3u, 2u, 10u);
+    return s == 255u ? v[q.vbase - 16u + at[which]] : v[q.vbase + i * q.stride + s];
+}
+vec4 mixed(Draw q, uint prim, vec2 b, uint which) {
+    uint k = q.ibase + prim * 3u;
+    return attr(q, ix[k], which) * (1.0 - b.x - b.y) + attr(q, ix[k + 1u], which) * b.x + attr(q, ix[k + 2u], which) * b.y;
+}
+// only triangles with a see-through texture come back as candidates
+bool solid(uint gi, uint prim, vec2 b) {
+    Draw q = d[gi];
+    return textureLod(tex[nonuniformEXT(q.tex & 0xFFFFu)], mixed(q, prim, b, 0u).xy, 1.0).a * 255.0 >= float(q.aref);
+}
+#define TRACE(q) while (rayQueryProceedEXT(q)) { \
+    if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && \
+        solid(rayQueryGetIntersectionGeometryIndexEXT(q, false), rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false))) \
+        rayQueryConfirmIntersectionEXT(q); }
+#define HIT(q) (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+
+bool blocked(vec3 o, vec3 r, float far) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, o, 0.0, r, far);
+    TRACE(q)
+    return HIT(q);
+}
+void basis(vec3 n, out vec3 t, out vec3 b) {
+    float s = n.z >= 0.0 ? 1.0 : -1.0, a = -1.0 / (s + n.z), c = n.x * n.y * a;
+    t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x); b = vec3(c, s + n.y * n.y * a, -n.y);
+}
+vec3 hemi(vec3 n, float r1, float r2) {
+    vec3 t, b;
+    basis(n, t, b);
+    float a = r1 * 6.2831853, r = sqrt(r2);
+    return normalize(t * cos(a) * r + b * sin(a) * r + n * sqrt(1.0 - r2));
+}
+// what the surface at p (a point a ray hit) looks like: the picture where it shows it, else its texture and vertex light
+vec3 look(vec3 p, uint gi, uint prim, vec2 b) {
+    if (p.z > 1.0) {
+        vec2 s = p.xy / p.z * u.proj.xy + u.proj.zw;
+        if (all(greaterThanEqual(s, vec2(0))) && all(lessThan(s, u.size.xy)) && abs(pos(ivec2(s)).z - p.z) < 0.02 * p.z + 2.0) {
+            vec3 c = texelFetch(color_tex, ivec2(s), 0).rgb;
+            float m = max(c.r, max(c.g, c.b));
+            return c * (1.0 + 2.0 * smoothstep(0.75, 1.0, m));      // what is white in the picture was brighter than that
+        }
+    }
+    Draw q = d[gi];
+    vec3 c = vec3(0.35);
+    if ((q.flags & 1u) != 0u) c = textureLod(tex[nonuniformEXT(q.tex & 0xFFFFu)], mixed(q, prim, b, 0u).xy, 3.0).rgb;
+    if ((q.flags & 2u) != 0u) c *= min(textureLod(tex[nonuniformEXT(q.tex >> 16)], mixed(q, prim, b, 3u).xy, 2.0).rgb * 2.0, vec3(1));
+    if ((q.flags & 4u) != 0u) c *= min(mixed(q, prim, b, 1u).rgb * 2.0 + 0.1, vec3(1));
+    else if ((q.flags & 2u) == 0u) c *= 0.4;
+    return c;
+}
+// the normal of the triangle a ray hit (either side)
+vec3 tri_normal(uint gi, uint prim) {
+    Draw q = d[gi];
+    uint k = q.ibase + prim * 3u, b = q.vbase + q.pad;
+    vec4 A = vec4(v[b + ix[k] * q.stride].xyz, 1), B = vec4(v[b + ix[k + 1u] * q.stride].xyz, 1), C = vec4(v[b + ix[k + 2u] * q.stride].xyz, 1);
+    vec4 x = xf[gi * 3u], y = xf[gi * 3u + 1u], z = xf[gi * 3u + 2u], e = B - A, f = C - A;
+    vec3 n = cross(vec3(dot(x, e), dot(y, e), dot(z, e)), vec3(dot(x, f), dot(y, f), dot(z, f)));
+    return dot(n, n) > 0.0 ? normalize(n) : vec3(0, 0, -1);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, ivec2(u.size.zw)))) return;
+    seed = uint(p.x) * 1973u + uint(p.y) * 9277u + uint(u.misc.y) * 26699u;
+    rnd();
+    ivec2 c = ivec2((vec2(p) + 0.5) * u.size.xy / u.size.zw);
+    vec3 P = pos(c);
+    if (P.z > 5e4) { imageStore(o_light, p, vec4(0, 0, 0, 1)); imageStore(o_surf, p, vec4(0, 0, -1, 6e4)); return; }
+    bool weapon = u.zp.w > 0.5 && texelFetch(weapon_tex, c, 0).x < 1.0;
+    vec3 l = P - pos(c - ivec2(1, 0)), r = pos(c + ivec2(1, 0)) - P, t = P - pos(c - ivec2(0, 1)), e = pos(c + ivec2(0, 1)) - P;
+    vec3 n = cross(abs(l.z) < abs(r.z) ? l : r, abs(t.z) < abs(e.z) ? t : e);
+    n = dot(n, n) > 0.0 ? normalize(n) : vec3(0, 0, -1);
+    if (dot(n, P) > 0.0) n = -n;
+    imageStore(o_surf, p, vec4(n, weapon ? -P.z : P.z));
+    vec3 o = P + n * (0.3 + 0.004 * P.z) - normalize(P) * (0.001 * P.z), s = vec3(0);
+
+    if (u.misc.z > 0.5 && !weapon) {          // do the rays see what the depth buffer shows?
+        rayQueryEXT q;
+        vec3 dir = normalize(P);
+        rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, vec3(0), 1.0, dir, 1e5);
+        TRACE(q)
+        atomicAdd(st.n, 1u);
+        uint k = 4u;
+        if (HIT(q)) {
+            float x = (rayQueryGetIntersectionTEXT(q, true) * dir.z - P.z) / P.z;
+            atomicAdd(st.hit, 1u);
+            if (abs(x) < 0.01) atomicAdd(st.close1, 1u);
+            if (abs(x) < 0.05) atomicAdd(st.close5, 1u); else if (x < 0.0) atomicAdd(st.nearer, 1u); else atomicAdd(st.farther, 1u);
+            k = abs(x) < 0.01 ? 1u : abs(x) < 0.05 ? 2u : x < 0.0 ? 3u : 4u;
+        }
+        if (u.misc.z > 1.5) {                 // the view of it: green right, yellow near, red something in front, blue nothing there
+            imageStore(o_light, p, vec4(k == 1u ? vec3(0, 1, 0) : k == 2u ? vec3(1, 1, 0) : k == 3u ? vec3(1, 0, 0) : vec3(0, 0, 1), 1));
+            return;
+        }
+    }
+
+    for (int i = 0; i < int(u.misc.x); i++) {
+        vec3 to = u.lp[i].xyz - P;
+        float d2 = dot(to, to), a = max(1.0 - d2 / (u.lp[i].w * u.lp[i].w), 0.0), nl = dot(n, to) * inversesqrt(d2 + 1.0);
+        vec3 w = u.lc[i].rgb * (a * a * (max(nl, 0.0) * 0.8 + 0.2));
+        if (max(w.r, max(w.g, w.b)) < 0.004) continue;
+        if (!weapon) {
+            float size = u.lc[i].w;
+            if (nl > 0.0) {
+                vec3 at = u.lp[i].xyz + (vec3(rnd(), rnd(), rnd()) * 2.0 - 1.0) * size - o;
+                float m = length(at), far = m - size * 1.5 - 4.0;
+                if (far > 1.0 && blocked(o, at / m, far)) w *= 0.06;
+            } else w *= 0.5;
+        }
+        s += w;
+    }
+    s /= 1.0 + 0.4 * max(s.r, max(s.g, s.b));        // many lights close by (a hologram) do not drown the picture
+
+    float open = 1.0;
+    if (!weapon) {
+        float occ = 0.0;
+        int na = int(u.ao.y);
+        for (int k = 0; k < na; k++) {
+            rayQueryEXT q;
+            vec3 dir = hemi(n, rnd(), rnd());
+            rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, o, 0.0, dir, u.ao.x);
+            TRACE(q)
+            if (HIT(q)) { float f = 1.0 - rayQueryGetIntersectionTEXT(q, true) / u.ao.x; occ += f * f; }
+        }
+        if (na > 0) open = clamp(1.0 - occ / float(na) * u.ao.z, 0.0, 1.0);
+
+        int ng = int(u.gi.y), nb = int(u.gi.w);
+        vec3 sum = vec3(0);
+        for (int k = 0; k < ng; k++) {
+            vec3 dir = hemi(n, rnd(), rnd()), from = o, thr = vec3(1);
+            for (int b = 0; b < nb; b++) {
+                rayQueryEXT q;
+                rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, 0xFF, from, 0.0, dir, u.gi.x);
+                TRACE(q)
+                if (!HIT(q)) break;
+                float th = rayQueryGetIntersectionTEXT(q, true), f = 1.0 - th / u.gi.x;
+                uint gi = rayQueryGetIntersectionGeometryIndexEXT(q, true), prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+                vec3 h = from + dir * th, col = look(h, gi, prim, rayQueryGetIntersectionBarycentricsEXT(q, true)), li = vec3(1);
+                vec3 hn = tri_normal(gi, prim);
+                if (dot(hn, dir) > 0.0) hn = -hn;
+                h += hn * (0.3 + 0.002 * abs(h.z));
+                // one of the frame's lights shines on that surface as well: the one that gives most, if it sees it
+                vec3 best = vec3(0); float bw = 0.02; int bi = -1;
+                for (int i = 0; i < int(u.misc.x); i++) {
+                    vec3 to = u.lp[i].xyz - h;
+                    float d2 = dot(to, to), a = max(1.0 - d2 / (u.lp[i].w * u.lp[i].w), 0.0);
+                    vec3 w = u.lc[i].rgb * (a * a * max(dot(hn, to) * inversesqrt(d2 + 1.0), 0.0));
+                    float m = w.r + w.g + w.b;
+                    if (m > bw) { bw = m; best = w; bi = i; }
+                }
+                if (bi >= 0) {
+                    vec3 to = u.lp[bi].xyz - h;
+                    float m = length(to), far = m - u.lc[bi].w * 1.5 - 4.0;
+                    if (far <= 1.0 || !blocked(h, to / m, far)) li += best;
+                }
+                thr *= col * f;
+                sum += thr * li;
+                dir = hemi(hn, rnd(), rnd()); from = h;
+            }
+        }
+        if (ng > 0) s += sum / float(ng) * u.gi.z;
+    }
+    imageStore(o_light, p, vec4(s, open));
+}

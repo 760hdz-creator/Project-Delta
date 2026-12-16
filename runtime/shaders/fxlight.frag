@@ -43,7 +43,7 @@ void light() {
         float d2 = dot(v, v), a = max(1.0 - d2 / (p.lp[i].w * p.lp[i].w), 0.0);
         s += p.lc[i].rgb * (a * a * (max(dot(n, v) * inversesqrt(d2 + 1.0), 0.0) * 0.8 + 0.2));
     }
-    o.rgb = s;
+    o.rgb = s / (1.0 + 0.4 * max(s.r, max(s.g, s.b)));   // many lights close by (a hologram) do not drown the picture
 }
 
 void bright() {

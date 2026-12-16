@@ -91,12 +91,13 @@ void main() {
     ivec2 c = ivec2(gl_FragCoord.xy);
     vec4 src = texelFetch(color_tex, c, 0);
     vec3 col = p.opt.y != 0.0 ? fxaa(gl_FragCoord.xy) : src.rgb;
-    float occ = p.opt.z != 0.0 ? ao(c) : 1.0;
+    vec4 ray = p.opt.z == 2.0 ? grow(light_tex, c) : vec4(0);   // ray traced (rt.comp): light and openness
+    float occ = p.opt.z == 2.0 ? ray.a : p.opt.z != 0.0 ? ao(c) : 1.0;
     int view = int(p.par.w);
     vec3 bs = col * occ, lt = vec3(0), bl = vec3(0);
     vec4 fg = vec4(0, 0, 0, 1);
     if (p.par.x > 0.0) {
-        lt = grow(light_tex, c).rgb * p.par.x;
+        lt = (p.opt.z == 2.0 ? ray.rgb : grow(light_tex, c).rgb) * p.par.x;
         // soft-capped by the headroom a pixel has: bright walls keep their texture instead of turning white
         vec3 ad = bs * lt + lt * 0.03;
         float lb = dot(bs, vec3(0.299, 0.587, 0.114)), la = dot(ad, vec3(0.299, 0.587, 0.114)), hr = max(0.92 - lb, 0.0);
@@ -111,7 +112,8 @@ void main() {
     if (p.par.z > 0.0) fg = grow(fog_tex, c);
     vec3 r = bs * fg.a + fg.rgb + bl;
     if (p.opt.w != 0.0) r = vec3(occ);
-    if (view == 3) r = lt;
+    if (view == 3 || view == 11) r = lt;
+    if (view == 12) r = vec3(occ);
     if (view == 4) r = bl;
     if (view == 5) r = fg.rgb;
     if (view == 6) {   // height under (red) and over (green) the eye, 500 units = full

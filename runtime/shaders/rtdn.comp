@@ -1,0 +1,77 @@
+#version 460
+// Smooths the light of rt.comp (fx_rt.h). MODE 0: in time, each pixel follows its motion vector into the last frame's result;
+// MODE 1: in space, a 5 x 5 blur with growing steps that stays on one surface.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int MODE = 0;
+layout(set = 0, binding = 0) uniform sampler2D in_tex;       // rgb light, a openness
+layout(set = 0, binding = 1) uniform sampler2D surf_tex;     // normal, view distance (below 0: the weapon)
+layout(set = 0, binding = 2) uniform sampler2D hist_tex;     // the last frame's light
+layout(set = 0, binding = 3) uniform sampler2D hsurf_tex;    // x: its view distance, y: how many frames it holds
+layout(set = 0, binding = 4) uniform sampler2D move_tex;     // motion in host pixels
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D o_img;
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D o_hsurf;
+layout(push_constant) uniform C { vec2 host; float a, b; } k;   // host size; MODE 0: history usable, longest; MODE 1: step, strength
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = textureSize(in_tex, 0);
+    if (any(greaterThanEqual(p, n))) return;
+    vec4 c = texelFetch(in_tex, p, 0), s = texelFetch(surf_tex, p, 0);
+    if (MODE == 0) {
+        float count = 1.0;
+        if (k.a > 0.5 && s.w < 5e4) {
+            vec2 px = (vec2(p) + 0.5) * k.host / vec2(n), q = (px + texelFetch(move_tex, ivec2(px), 0).xy) / k.host;
+            if (all(greaterThan(q, vec2(0))) && all(lessThan(q, vec2(1)))) {
+                // of the four texels around the place: those of the same distance
+                vec2 f = q * vec2(n) - 0.5, r = fract(f);
+                vec4 h = vec4(0); float ws = 0.0, cnt = 0.0;
+                for (int i = 0; i < 4; i++) {
+                    ivec2 o = ivec2(i & 1, i >> 1), t = clamp(ivec2(floor(f)) + o, ivec2(0), n - 1);
+                    vec2 hs = texelFetch(hsurf_tex, t, 0).xy, l = mix(1.0 - r, r, vec2(o));
+                    float w = l.x * l.y;
+                    if (abs(hs.x - s.w) > 0.06 * abs(s.w) + 4.0) w = 0.0;
+                    h += texelFetch(hist_tex, t, 0) * w; cnt += hs.y * w; ws += w;
+                }
+                if (ws > 0.05) {
+                    h /= ws; cnt /= ws;
+                    // what is in the picture now sets the limits: a light that went out does not linger
+                    vec4 m = vec4(0), v = vec4(0); float wn = 0.0;
+                    for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) {
+                        ivec2 t = clamp(p + ivec2(x, y), ivec2(0), n - 1);
+                        if (abs(texelFetch(surf_tex, t, 0).w - s.w) > 0.1 * abs(s.w) + 4.0) continue;
+                        vec4 g = texelFetch(in_tex, t, 0); m += g; v += g * g; wn += 1.0;
+                    }
+                    m /= wn; v = sqrt(max(v / wn - m * m, vec4(0)));
+                    vec4 lo = m - v * 1.25 - 0.01, hi = m + v * 1.25 + 0.01, hc = clamp(h, lo, hi);
+                    cnt *= 1.0 - 0.6 * clamp(length(hc.rgb - h.rgb) / (0.05 + length(h.rgb)), 0.0, 1.0);
+                    count = min(cnt + 1.0, k.b);
+                    c = mix(hc, c, 1.0 / count);
+                }
+            }
+        }
+        imageStore(o_img, p, c);
+        imageStore(o_hsurf, p, vec4(s.w, count, 0, 0));
+        return;
+    }
+    const float g[3] = float[3](0.375, 0.25, 0.0625);
+    vec4 sum = c * (g[0] * g[0]);
+    float ws = g[0] * g[0], d = abs(s.w), count = texelFetch(hsurf_tex, p, 0).y;
+    if (s.w < 5e4) {
+        int st = int(k.a);
+        float px = d / k.host.y * 2.0;                  // about how wide a pixel is there
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+            if (x == 0 && y == 0) continue;
+            ivec2 t = p + ivec2(x, y) * st;
+            if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, n))) continue;
+            vec4 q = texelFetch(surf_tex, t, 0);
+            if (q.w * s.w <= 0.0) continue;
+            float w = g[abs(x)] * g[abs(y)] * pow(max(dot(q.xyz, s.xyz), 0.0), 24.0);
+            w *= exp(-abs(abs(q.w) - d) / (0.012 * d + px * float(st) * 3.0 + 0.5));
+            vec4 v = texelFetch(in_tex, t, 0);
+            // shadows keep their edges once the history is long
+            float e = abs(dot(v.rgb - c.rgb, vec3(0.4))) / (0.04 + dot(c.rgb, vec3(0.4))) + abs(v.a - c.a) * 1.5;
+            w *= exp(-e * k.b * clamp(count / 8.0, 0.15, 1.0));
+            sum += v * w; ws += w;
+        }
+    }
+    imageStore(o_img, p, sum / ws);
+}

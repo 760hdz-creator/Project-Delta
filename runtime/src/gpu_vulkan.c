@@ -257,6 +257,8 @@ static VkPipelineLayout plal;
 static VkShaderModule vs_mod, fs_mod;
 
 typedef struct { VkBuffer buf; VkDeviceMemory mem; uint8_t *map; VkDeviceSize size, pos; } Ring;
+static int has_rt;               /* the card has ray queries (fx_rt.h) */
+static uint32_t rt_align = 256;  /* of an acceleration structure's scratch memory */
 
 typedef struct {
     VkCommandPool pool;
@@ -282,7 +284,8 @@ static int ring_create(Ring *r, VkDeviceSize size, VkBufferUsageFlags usage) {
     VKC(vkCreateBuffer(dev, &bi, 0, &r->buf));
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(dev, r->buf, &mr);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, mr.size,
+    VkMemoryAllocateFlagsInfo fl = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, 0, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT ? &fl : 0, mr.size,
                                mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
     VKC(vkAllocateMemory(dev, &ai, 0, &r->mem));
     VKC(vkBindBufferMemory(dev, r->buf, r->mem, 0));
@@ -2073,6 +2076,8 @@ static int vk_init(void) {
     }
     const char *dexts[16] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     uint32_t n_dexts = 1;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR f_as = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR f_rq = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, &f_as};
     {   /* parts of Vulkan 1.1 to 1.3 that AMD's library calls by their older names */
         static const char *const want[] = {"VK_KHR_get_memory_requirements2", "VK_KHR_dedicated_allocation", "VK_EXT_subgroup_size_control", "VK_KHR_synchronization2"};
         uint32_t ne = 0;
@@ -2082,6 +2087,30 @@ static int vk_init(void) {
             for (int k = 0; k < 4; k++)
                 for (uint32_t i = 0; i < ne; i++)
                     if (!strcmp(ep[i].extensionName, want[k])) { dexts[n_dexts++] = want[k]; if (!k) has_memreq2 = 1; break; }
+        /* ray queries, for the ray traced lighting (fx_rt.h); RC_NORT=1: as a card without them */
+        static const char *const ray[3] = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+        int got = 0;
+        for (int k = 0; ep && k < 3; k++)
+            for (uint32_t i = 0; i < ne; i++) if (!strcmp(ep[i].extensionName, ray[k])) { got++; break; }
+        if (got == 3 && !getenv("RC_NORT")) {
+            VkPhysicalDeviceVulkan12Features h12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f_rq};
+            VkPhysicalDeviceFeatures2 h2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &h12};
+            vkGetPhysicalDeviceFeatures2(pdev, &h2);
+            has_rt = f_as.accelerationStructure && f_rq.rayQuery && h12.bufferDeviceAddress && h12.descriptorBindingPartiallyBound &&
+                     h12.shaderSampledImageArrayNonUniformIndexing && pprops.limits.maxPerStageDescriptorSamplers > 600 &&
+                     pprops.limits.maxPerStageDescriptorSampledImages > 600 && pprops.limits.maxPerStageResources > 700;
+        }
+        if (has_rt) {
+            for (int k = 0; k < 3; k++) dexts[n_dexts++] = ray[k];
+            f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            f_as.accelerationStructureCaptureReplay = f_as.accelerationStructureIndirectBuild = f_as.accelerationStructureHostCommands =
+                f_as.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
+            f13.pNext = &f_rq;
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR ap = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ap};
+            vkGetPhysicalDeviceProperties2(pdev, &p2);
+            rt_align = ap.minAccelerationStructureScratchOffsetAlignment ? ap.minAccelerationStructureScratchOffsetAlignment : 256;
+        }
         free(ep);
     }
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, n_qci, qci, 0, 0, n_dexts, dexts, 0};
@@ -2149,9 +2178,10 @@ static int vk_init(void) {
                                       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 131072}};
         VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 16384, 3, ps};
         VKC(vkCreateDescriptorPool(dev, &dpi, 0, &f->dpool));
-        if (!ring_create(&f->vtx, VTX_RING + VTX_PAD, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return 0;
+        const VkBufferUsageFlags ray = has_rt ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0;
+        if (!ring_create(&f->vtx, VTX_RING + VTX_PAD, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | ray)) return 0;
         f->vtx.size = VTX_RING;
-        if (!ring_create(&f->idx, IDX_RING, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) return 0;
+        if (!ring_create(&f->idx, IDX_RING, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | ray)) return 0;
         /* one block of slack: a head-only upload still binds sizeof(DrawUBO) */
         if (!ring_create(&f->ubo, UBO_RING + sizeof(DrawUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return 0;
         f->ubo.size = UBO_RING;
@@ -2309,10 +2339,12 @@ typedef struct {
     int ncand;
 } FxView;
 static int fx_debug(void);
+static void rt_flat(void);
 #include "fx_light.h"
 static int g_blur, g_mo_set;              /* RC_BLUR; a setting read with g_set_gen needs motion vectors */
 #define g_motion (g_mo_set || up_mode || g_fg)
 static volatile int g_fx_lit, g_fx_fog;   /* RC_FX, RC_FOG, read with g_set_gen */
+static int g_fx_rt;                       /* RC_FX: 2 ray traced, 3 path traced, 0 neither (or the card cannot) */
 static float fx_fogc[3];                  /* the game's own fog colour in the last fogged draw */
 static VkPipeline fx_pipe_light, fx_pipe_keep;
 static void fx_settings(void) {
@@ -2320,13 +2352,14 @@ static void fx_settings(void) {
     if (gen == g_set_gen) return;
     gen = g_set_gen;
     const char *a = getenv("RC_FX"), *b = getenv("RC_FOG");
-    g_fx_lit = a && *a == '1';
+    g_fx_lit = a && *a >= '1' && *a <= '3';
+    g_fx_rt = a && has_rt && (*a == '2' || *a == '3') ? *a - '0' : 0;
     g_fx_fog = b ? atoi(b) : 0;
     if (g_fx_fog < 0 || g_fx_fog > 2) g_fx_fog = 0;
     const char *bl = getenv("RC_BLUR");
     g_blur = bl ? atoi(bl) : 0;
     if (g_blur < 0 || g_blur > 2) g_blur = 0;
-    g_mo_set = g_blur || (fx_debug() >= 8 && fx_debug() <= 10);
+    g_mo_set = g_blur || g_fx_rt || (fx_debug() >= 8 && fx_debug() <= 10);
     const char *m = getenv("RC_MSAA");
     int n = m ? atoi(m) : 1;
     VkSampleCountFlags can = pprops.limits.framebufferColorSampleCounts & pprops.limits.framebufferDepthSampleCounts & pprops.limits.framebufferStencilSampleCounts;
@@ -2530,6 +2563,8 @@ static int fx_target(VkCommandBuffer cb, Img *im, int wh[2], int w, int h) {
     barrier(cb, im, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     return 1;
 }
+static Img *rt_run(VkCommandBuffer cb, Frame *f, const FxUBO *c, int n, int w, int h, const float *pj, VkDescriptorImageInfo depth, VkImageView weapon, VkImageView color);
+static VkImageView fx_weapon;   /* the depth buffer after the game cleared it for the weapon, 0: it did not */
 static Img fl_im[7];   /* light, bloom a, bloom b, wide a, wide b, fog, quarter of the scene */
 static int fl_wh[7][2];
 /* one pass of fxlight.frag: mode and constants into fl_im[to], reading color (and the depth) */
@@ -2546,7 +2581,7 @@ static int fl_pass(VkCommandBuffer cb, Frame *f, const FxUBO *base, int mode, fl
     barrier(cb, &fl_im[to], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return 1;
 }
-static void fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDescriptorImageInfo depth, int lit, int foggy, VkDescriptorImageInfo more[3]) {
+static int fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDescriptorImageInfo depth, int lit, int foggy, VkDescriptorImageInfo more[3]) {
     static float k_light = -1, k_bloom, k_haze, k_mist, k_eye;   /* tuning in percent (debug) */
     if (k_light < 0) {
         const char *e;
@@ -2577,7 +2612,9 @@ static void fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDe
     int qw = w / 4 < 1 ? 1 : w / 4, qh = h / 4 < 1 ? 1 : h / 4;
 #define VIEW(i) (VkDescriptorImageInfo){fx_linear, fl_im[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
     if (lit) {
-        if (n && fl_pass(cb, f, &c, 1, (float)w / (float)lw, 0, 0, 0, lw, lh, depth, scene)) { c.par[0] = k_light; more[0] = VIEW(0); }
+        Img *ray = g_fx_rt ? rt_run(cb, f, &c, n, w, h, fx_views[0].proj, depth, fx_weapon, scene) : NULL;
+        if (ray) { c.par[0] = fx_debug() == 11 ? 1 : k_light; c.opt[2] = 2; more[0] = (VkDescriptorImageInfo){fx_linear, ray->view, VK_IMAGE_LAYOUT_GENERAL}; }
+        else if (n && fl_pass(cb, f, &c, 1, (float)w / (float)lw, 0, 0, 0, lw, lh, depth, scene)) { c.par[0] = k_light; more[0] = VIEW(0); }
         if (k_bloom > 0) {   /* quarter size, then 1/4 of the game's lines at any render scale, so the halo keeps its width */
             int bw = 180, bh = 120;
             if (fl_pass(cb, f, &c, 2, 1.f / (float)qw, 1.f / (float)qh, 0.7f, 6, qw, qh, depth, scene) &&
@@ -2598,6 +2635,7 @@ static void fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDe
 #undef VIEW
     c.par[3] = (float)fx_debug();
     memcpy(u, &c, sizeof c);
+    return c.opt[2] == 2;
 }
 
 /* The game clears the depth buffer between the world and the weapon in your hands, so at the end of the scene it knows
@@ -2644,6 +2682,7 @@ static void fx_before_clear(uint32_t flags) {
 }
 
 #include "fx_motion.h"
+#include "fx_rt.h"
 #include "fx_up.h"
 static void color_copy(VkCommandBuffer cb, Img *from, Img *to, int w, int h);
 static int pic_img(Img *im, int *iw, int *ih, int w, int h);
@@ -2786,10 +2825,12 @@ static void fx_apply(void) {
     VkDescriptorImageInfo more[3] = {white, white, white};
     VkDescriptorImageInfo dt = {depth_sampler, z ? z->dview : 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const float *pj = fx_views[0].proj;
+    fx_weapon = fx_kz_on && z ? z->dview : 0;
     if (deep && (fx_kz_on || up_mode || g_fg) && fx_merge_depth()) dt.imageView = fx_kz[fx_kz_at].view;
     if (deep) t[0] = dt;
     if (deep) barrier(cb, &z->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if (ub0 && (lit || foggy)) fx_light(cb, f, ub0, area[0], t[0], lit, foggy, more);
+    int mv = moving && mo_run(cb, dt, w, h, g_scale, pj[4], pj[5]);
+    if (ub0 && (lit || foggy) && fx_light(cb, f, ub0, area[0], t[0], lit, foggy, more)) ao = 0;   /* the rays bring the occlusion as well */
     if (ao) {
         barrier(cb, &fx_ao, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         for (int k = 0; k < fx_nviews; k++) {
@@ -2807,7 +2848,6 @@ static void fx_apply(void) {
     for (int k = 0; k < fx_nviews; k++) fx_pass(fx_pipe_post, s->color.view, w, h, area[k], uoff[k], t);
     fx_more = NULL;
     fxl_reset();
-    int mv = moving && mo_run(cb, dt, w, h, g_scale, pj[4], pj[5]);
     if (up_mode && rt_set == 0 && z && z->dview) {
         int ow = (int)((float)s->aw * scale_full + 0.5f), oh = (int)((float)s->ah * scale_full + 0.5f);
         barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2857,6 +2897,7 @@ static void fx_watch(const float (*v)[4], uint32_t nv, uint32_t ni) {
     for (int j = 0; j < 3; j++) { rr += r[3][j] * r[3][j]; dz += r[2][j] * r[3][j]; dx += r[0][j] * r[3][j]; dy += r[1][j] * r[3][j]; }
     if (rr < 1e-12) {   /* flat: the HUD, or a fade. The sky's quads blend 0 / 1: they only write depth */
         int b = KREG(K_BLEND_EN) & 1;
+        if (g_fx_rt && fx_rt == cur_rt) rt_flat();
         if (fx_rt == cur_rt && b && (KREG(K_COLOR_MASK) & 0x010101) && !((KREG(K_BLEND_SFACTOR) & 0xFFFF) == 0 && (KREG(K_BLEND_DFACTOR) & 0xFFFF) == 1)) fx_apply();
         return;
     }
@@ -3369,6 +3410,8 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     vkCmdDrawIndexed(cb, ni, 1, 0, 0, 0);
     if (g_motion && !fx_done && fx_rt == cur_rt && !vprog && topo == KTOPO_TRIS && (KREG(K_DEPTH_MASK) & 1) && (KREG(K_COLOR_MASK) & 0x010101))
         mo_note(v, nv, idx, ni, voff, ioff);
+    if (g_fx_rt && !fx_done && fx_rt == cur_rt && topo == KTOPO_TRIS && (KREG(K_DEPTH_MASK) & 1) && (KREG(K_COLOR_MASK) & 0x010101))
+        rt_add(v, vprog, nv, ni, voff, ioff, ii, u->tmode, lit);
 }
 
 /* ================================================================ clear / flip */
@@ -3921,6 +3964,7 @@ int gpu_can(int what) {
     case 4: return sl_can(SL_FG);
     }
 #endif
+    if (what == 6) return has_rt && !rt_failed;
     return what == 5 && up_mode != 0;
 }
 
@@ -4261,6 +4305,7 @@ static void flip_impl(uint32_t addr) {
         if (set != rt_set) { s = cur_rt; last_present = s; }
     }
     fxl_reset();
+    rt_reset();
     fx_rt = NULL; fx_zs = NULL;
     fx_nviews = fx_done = fx_kz_on = 0;
     ms_rt = NULL; ms_zs = NULL;
