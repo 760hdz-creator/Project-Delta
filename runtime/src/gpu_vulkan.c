@@ -530,6 +530,7 @@ static int up_go;                     /* the last 3D scene can be upscaled: the 
 static float scale_small, scale_full; /* render scales of the two sets */
 static float mo_jx, mo_jy;            /* this frame's shift of the scene, host pixels */
 static int has_memreq2;
+#include "sl_up.h"
 static Surface *cur_rt;
 static ZSurface *cur_zs;
 static int rendering;                 /* inside vkCmdBeginRendering */
@@ -1898,12 +1899,22 @@ static int vk_init(void) {
         free(ep);
         if (has_colorspace) iexts[n_exts++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
     }
+#ifdef _WIN32
+    {   /* NVIDIA's files are there (the launcher fetched them for DLSS or Reflex): some calls go through NVIDIA's library */
+        const char *off = getenv("RC_SL"), *fg = getenv("RC_FG");
+        if (!(off && *off == '0') && sl_load(fg && *fg == '4')) vkCreateInstance = (PFN_vkCreateInstance)sl_vk_proc(NULL, NULL, "vkCreateInstance");
+    }
+#endif
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "Project Delta", 1, "delta", 1, VK_API_VERSION_1_3};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &app, 0, 0, n_exts, iexts};
     const char *layer = "VK_LAYER_KHRONOS_validation";
     if (getenv("RC_VKDEBUG")) { ici.enabledLayerCount = 1; ici.ppEnabledLayerNames = &layer; }
     VKC(vkCreateInstance(&ici, 0, &inst));
     volkLoadInstance(inst);
+#ifdef _WIN32
+#define SLF(n) { void *p_ = sl_vk_proc(inst, dev, #n); if (p_) n = (PFN_##n)p_; }
+    SLF(vkEnumeratePhysicalDevices) SLF(vkCreateDevice) SLF(vkCreateWin32SurfaceKHR) SLF(vkDestroySurfaceKHR)
+#endif
 #ifdef _WIN32
     VkWin32SurfaceCreateInfoKHR sci = {VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR, 0, 0, GetModuleHandleW(NULL), g_hwnd};
     VKC(vkCreateWin32SurfaceKHR(inst, &sci, 0, &surface));
@@ -2001,6 +2012,11 @@ static int vk_init(void) {
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, 0, n_dexts, dexts, 0};
     VKC(vkCreateDevice(pdev, &dci, 0, &dev));
     volkLoadDevice(dev);
+#ifdef _WIN32
+    SLF(vkCreateSwapchainKHR) SLF(vkDestroySwapchainKHR) SLF(vkGetSwapchainImagesKHR) SLF(vkAcquireNextImageKHR) SLF(vkQueuePresentKHR) SLF(vkDeviceWaitIdle)
+    sl_device(pdev);
+    sl_frame();
+#endif
     vkGetDeviceQueue(dev, qfam, 0, &queue);
     /* depth: D24S8 is not on every GPU (AMD, many Mali); D32S8 is on most. Shadow maps also sample it. */
     {
@@ -2138,8 +2154,14 @@ static void argb_to_f4(uint32_t c, float *o) {
  * Read again when a setting changes (g_set_gen, rc_setting in menu.c). */
 extern volatile int g_set_gen;
 void rc_setseq(uint32_t frame);
+static int up_applied;               /* the mode the two sets were made for */
 static int up_seen;                  /* this frame had a 3D scene that can be upscaled */
 static int up_available(void);
+#ifdef _WIN32
+static int dlss_can(void) { return sl_can(SL_DLSS); }
+#else
+static int dlss_can(void) { return 0; }
+#endif
 static int pic_cols;                 /* host columns, as pic_lines */
 static int up_nis, pic_gen = -1, pic_lines;   /* pic_lines: host lines the game's picture fills in the window */
 static float pic_pp[8];
@@ -2153,12 +2175,18 @@ static void picture_read(void) {
     const char *e = getenv("RC_UPSCALE");
     int m = e ? atoi(e) : 0, nis = m >= 8 && m <= 10;
     if (nis) m -= 7;
-    int t = m >= 4 && m <= 7 ? m : 0;     /* FSR 3 */
-    if (t && gpu_ok == 1 && !up_available()) { t = 0; m -= 4; }   /* then FSR 1 */
+    static const float kd[5] = {1, 1.5f, 1.724f, 2.0f, 3.0f};
+    int t = (m >= 4 && m <= 7) || (m >= 11 && m <= 15) ? m : 0;     /* FSR 3, DLSS */
+    float ratio = t >= 11 ? kd[t - 11] : t > 4 ? k[t - 4] : 1;
+    if (gpu_ok == 1 && t >= 11 && !dlss_can()) t = t == 15 ? 7 : t - 7;      /* then FSR 3 at that size */
+    if (gpu_ok == 1 && t && t < 11 && !up_available()) { m = t - 4; t = 0; }   /* then FSR 1 */
     up_mode = t;
-    if (t) m = t - 4;
+    if (t) m = ratio >= 2 ? 3 : ratio > 1.6f ? 2 : ratio > 1 ? 1 : 0;
     if (m < 1 || m > 3) m = 0;
-    up_nis = nis; up_ratio = t == 4 ? 1.0f : k[m]; up_bias = m;
+    up_nis = nis; up_ratio = t ? ratio : k[m]; up_bias = m;
+#ifdef _WIN32
+    { const char *rf = getenv("RC_REFLEX"); sl_reflex(rf ? atoi(rf) : 0); }
+#endif
     pic_pp[0] = env_pct("RC_SHARPEN", 0, 1);
     pic_pp[2] = (e = getenv("RC_CRT")) && *e == '1';
     pic_pp[3] = 480;
@@ -2511,7 +2539,7 @@ static int fx_merge_depth(void) {
     if (!im->img || fx_kz_wh[to][0] != w || fx_kz_wh[to][1] != h) {
         img_destroy_later(im);
         fx_kz_wh[to][0] = fx_kz_wh[to][1] = 0;
-        if (!img_create(im, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        if (!img_create(im, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
         fx_kz_wh[to][0] = w; fx_kz_wh[to][1] = h;
     }
@@ -2700,7 +2728,7 @@ static void fx_apply(void) {
     if (up_mode && rt_set == 0 && z && z->dview) {
         int ow = (int)((float)s->aw * scale_full + 0.5f), oh = (int)((float)s->ah * scale_full + 0.5f);
         barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        int up = mv && fx_kz_on && up_run(cb, &s->color, &fx_kz[fx_kz_at], w, h, ow, oh, pj[4], pj[5], 2 * atanf((float)s->ah * 0.5f / pj[1]));
+        int up = mv && fx_kz_on && up_mode == up_applied && up_run(cb, &s->color, &fx_kz[fx_kz_at], w, h, ow, oh, pj, (float)s->aw, (float)s->ah);
         Surface *b = up_switch(s, z, up ? &up_out : &s->color);
         if (!b) { LOG("[up] full-size surface failed\n"); up_failed = 1; pic_gen = -1; return; }
         s = b; w = ow; h = oh;
@@ -3750,6 +3778,9 @@ static float half_float(uint16_t h) {
 static void submit_and_present(Surface *s) {
     Frame *f = &frames[fi];
     end_rendering();
+#ifdef _WIN32
+    sl_mark(1);
+#endif
     hdr_check();
     uint32_t img = UINT32_MAX;
 #ifndef _WIN32
@@ -3932,7 +3963,13 @@ static void submit_and_present(Surface *s) {
     if (img != UINT32_MAX) {
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 1, &sc_done[img], 1, &swapchain, &img, 0};
         uint64_t tp = sched_now_100ns();
+#ifdef _WIN32
+        sl_mark(2);
+#endif
         VkResult pr = vkQueuePresentKHR(queue, &pi);
+#ifdef _WIN32
+        sl_mark(3);
+#endif
         st_wait[2] += (double)(sched_now_100ns() - tp) / 1e4;
         if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && surface_changed())) {
             vkDeviceWaitIdle(dev);
@@ -3945,6 +3982,9 @@ static void submit_and_present(Surface *s) {
     if (!menu_px) world_drawn = 0;   /* the in-game menu shows the last frame again */
     fi = (fi + 1) % FRAMES;
     frame_begin();
+#ifdef _WIN32
+    sl_frame();
+#endif
 }
 
 /* the in-game menu changed the render scale: drop every surface, the next frame makes them again (the game redraws
@@ -4058,8 +4098,7 @@ static void flip_impl(uint32_t addr) {
         float want = scale_wanted();
         held = want == seen ? held + 1 : 0;
         seen = want;
-        static int mode_seen;
-        if ((want != scale_small || mode_seen != up_mode || (up_mode && scale_full != up_full())) && (held >= 8 || !up_ratio)) { mode_seen = up_mode; scale_apply(want); }
+        if ((want != scale_small || up_applied != up_mode || (up_mode && scale_full != up_full())) && (held >= 8 || !up_ratio)) { up_applied = up_mode; scale_apply(want); }
         /* temporal upscaling: which set the next frame starts in, and how far its scene is shifted */
         if (!up_seen) up_go = 0;
         up_seen = 0;

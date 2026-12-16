@@ -116,9 +116,11 @@ def build_runtime(jobs, exe=None, defines=(), gui=True):
     flags = list(defines) + ["-O2", "-g", "-c", "-I" + INC, "-I" + RT_SRC, "-I" + os.path.join(ROOT, "third_party", "vulkan"),
              "-I" + os.path.join(ROOT, "third_party", "vulkan", "include"), "-D_CRT_SECURE_NO_WARNINGS", "-DVK_USE_PLATFORM_WIN32_KHR",
              "-Wall", "-Wno-unused-function", "-Wno-missing-braces"]
-    srcs = sorted(glob.glob(os.path.join(RT_SRC, "*.c"))) + [os.path.join(ROOT, "third_party", "vulkan", "volk.c")]
-    compile_all([(f, os.path.join(RT_OBJ, os.path.basename(f)[:-2] + ".o"), flags) for f in srcs], jobs)
-    objs = [os.path.join(RT_OBJ, os.path.basename(f)[:-2] + ".o") for f in srcs]
+    cxx = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics"]   # sl_up.cpp: NVIDIA's headers are C++
+    srcs = sorted(glob.glob(os.path.join(RT_SRC, "*.c")) + glob.glob(os.path.join(RT_SRC, "*.cpp"))) + [os.path.join(ROOT, "third_party", "vulkan", "volk.c")]
+    obj = lambda f: os.path.join(RT_OBJ, os.path.splitext(os.path.basename(f))[0] + ".o")
+    compile_all([(f, obj(f), flags + (cxx if f.endswith(".cpp") else [])) for f in srcs], jobs)
+    objs = [obj(f) for f in srcs]
     objs += sorted(glob.glob(os.path.join(LIFTED, "*.o")))
     exe = exe or os.path.join(OUT, "delta.exe")
     res = os.path.join(RT_OBJ, "delta.res.o")

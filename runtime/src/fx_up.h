@@ -1,4 +1,5 @@
-/* Temporal upscaling (RC_UPSCALE=4..7: AMD FSR 3 at native size, Quality, Balanced, Performance). Included by gpu_vulkan.c.
+/* Temporal upscaling (RC_UPSCALE=4..7: AMD FSR 3 at native size, Quality, Balanced, Performance; 11..15: NVIDIA DLAA, DLSS
+ * Quality, Balanced, Performance, Ultra Performance, sl_up.cpp). Included by gpu_vulkan.c.
  *
  * The 3D scene is drawn small and shifted by a part of a pixel, a little different every frame; the library builds the
  * full-size picture from it and the frames before it. The HUD is drawn over that at full size. For this there are two sets
@@ -51,14 +52,54 @@ static struct FfxApiResource up_res(const Img *im, uint32_t fmt, int w, int h, i
     r.description.usage = out ? FFX_API_RESOURCE_USAGE_UAV : FFX_API_RESOURCE_USAGE_READ_ONLY;
     return r;
 }
+/* the camera of this frame's scene for NVIDIA's library. p: FxView.proj, gw x gh: guest size of the scene */
+static void up_camera(SlCamera *k, const float *p, float gw, float gh, int w, int h) {
+    double A[4][4] = {{2 / gw, 0, 0, -1}, {0, -2 / gh, 0, 1}, {0, 0, 1, 0}, {0, 0, 0, 1}}, Ai[4][4], t[4][4], m[4][4], mi[4][4];
+    memset(k, 0, sizeof *k);
+    k->xs = 2 * p[0] / gw; k->ys = 2 * p[1] / gh; k->za = p[4]; k->zb = p[5];
+    k->jx = mo_jx; k->jy = mo_jy; k->w = w; k->h = h;
+    for (int i = 0; i < 4; i++) k->c2p[i * 5] = k->p2c[i * 5] = 1;
+    k->reset = mo_reset;
+    if (mo_reset || !mo_inv(A, Ai)) return;
+    mo_mul(A, mo_c2p, t); mo_mul(t, Ai, m);
+    if (!mo_inv(m, mi)) return;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { k->c2p[i * 4 + j] = (float)m[j][i]; k->p2c[i * 4 + j] = (float)mi[j][i]; }
+}
+#define UP_OUT_USE (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+static int up_image(int ow, int oh) {
+    img_destroy_later(&up_out);
+    return img_create(&up_out, (uint32_t)ow, (uint32_t)oh, 1, VK_FORMAT_R8G8B8A8_UNORM, UP_OUT_USE, VK_IMAGE_ASPECT_COLOR_BIT);
+}
+static int up_dlss(VkCommandBuffer cb, const Img *color, Img *depth, int w, int h, int ow, int oh, const float *p, float gw, float gh) {
+    static int wh[5];
+    const int now[5] = {w, h, ow, oh, up_mode};
+    if (memcmp(wh, now, sizeof wh) || !up_out.img) {
+        vkDeviceWaitIdle(dev);
+        if (up_ctx) { ffx.Destroy(&up_ctx, NULL); up_ctx = NULL; }
+        memset(up_wh, 0, sizeof up_wh); memset(wh, 0, sizeof wh);
+        if (!up_image(ow, oh) || !(up_phases = sl_dlss_size(up_mode - 10, w, h, ow, oh))) return 0;
+        memcpy(wh, now, sizeof wh);
+    }
+    barrier(cb, &up_out, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
+    const uint32_t ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    const SlImage im[4] = {
+        {(void *)color->img, (void *)color->view, VK_FORMAT_R8G8B8A8_UNORM, ro, use, (uint32_t)w, (uint32_t)h},
+        {(void *)mo_img.img, (void *)mo_img.view, VK_FORMAT_R16G16_SFLOAT, ro, use, (uint32_t)w, (uint32_t)h},
+        {(void *)depth->img, (void *)depth->view, VK_FORMAT_R32_SFLOAT, ro, use, (uint32_t)w, (uint32_t)h},
+        {(void *)up_out.img, (void *)up_out.view, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_GENERAL, UP_OUT_USE, (uint32_t)ow, (uint32_t)oh}};
+    SlCamera k;
+    up_camera(&k, p, gw, gh, w, h);
+    if (!sl_dlss_run(cb, im, &k)) return 0;
+    barrier(cb, &up_out, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return 1;
+}
 static int up_size(int w, int h, int ow, int oh) {
     if (up_failed || !ffx_load()) return 0;
     if (up_wh[0] == w && up_wh[1] == h && up_wh[2] == ow && up_wh[3] == oh) return 1;
     vkDeviceWaitIdle(dev);                /* the commands being recorded do not use it yet: it runs once a frame */
     if (up_ctx) { ffx.Destroy(&up_ctx, NULL); up_ctx = NULL; }
-    img_destroy_later(&up_out);
     memset(up_wh, 0, sizeof up_wh);
-    if (!img_create(&up_out, (uint32_t)ow, (uint32_t)oh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) { up_failed = 1; return 0; }
+    if (!up_image(ow, oh)) { up_failed = 1; return 0; }
     struct ffxCreateBackendVKDesc b;
     memset(&b, 0, sizeof b);
     b.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
@@ -80,9 +121,15 @@ static int up_size(int w, int h, int ow, int oh) {
     LOG("[up] FSR 3, %dx%d to %dx%d, %d shifts\n", w, h, ow, oh, up_phases);
     return 1;
 }
-/* color: SHADER_READ_ONLY, the scene before the HUD; depth: R32F. fov: top to bottom, radians. The result is in up_out. */
-static int up_run(VkCommandBuffer cb, const Img *color, Img *depth, int w, int h, int ow, int oh, float zA, float zB, float fov) {
+/* color: SHADER_READ_ONLY, the scene before the HUD; depth: R32F. p: FxView.proj, gw x gh: guest size. The result is in up_out. */
+static int up_run(VkCommandBuffer cb, const Img *color, Img *depth, int w, int h, int ow, int oh, const float *p, float gw, float gh) {
     static uint64_t last;
+    const float zA = p[4], zB = p[5], fov = 2 * atanf(gh * 0.5f / p[1]);
+    if (up_mode >= 11) {
+        if (up_dlss(cb, color, depth, w, h, ow, oh, p, gw, gh)) return 1;
+        pic_gen = -1;                     /* broken: FSR 3 from the next frame on */
+        return 0;
+    }
     if (!up_size(w, h, ow, oh)) return 0;
     uint64_t now = sched_now_100ns();
     float ms = last ? (float)(now - last) / 1e4f : 16.7f;
@@ -111,11 +158,11 @@ static int up_run(VkCommandBuffer cb, const Img *color, Img *depth, int w, int h
     barrier(cb, &up_out, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return 1;
 }
-static int up_available(void) { return !up_failed && ffx_load(); }
+static int up_available(void) { return (up_mode >= 11 && sl_can(SL_DLSS)) || (!up_failed && ffx_load()); }
 #else
 static Img up_out;
 static int up_phases;
-static int up_run(VkCommandBuffer cb, const Img *color, Img *depth, int w, int h, int ow, int oh, float zA, float zB, float fov) { return 0; }
+static int up_run(VkCommandBuffer cb, const Img *color, Img *depth, int w, int h, int ow, int oh, const float *p, float gw, float gh) { return 0; }
 static int up_available(void) { return 0; }
 #endif
 
