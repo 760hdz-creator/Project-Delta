@@ -223,6 +223,19 @@ static VkPhysicalDeviceMemoryProperties memprops;
 static VkDevice dev;
 static VkQueue queue;
 static uint32_t qfam;
+/* AMD's frame generation shows pictures from threads of its own: one lock for the queue they share with the renderer, and
+ * three queues of their own (present, compute, image acquire) */
+static VkQueue fg_queue[3]; static uint32_t fg_family[3]; static int fg_queues;
+static SRWLOCK q_lock = SRWLOCK_INIT;
+static VkResult q_submit(uint32_t n, const VkSubmitInfo *si, VkFence f) {
+    AcquireSRWLockExclusive(&q_lock);
+    VkResult r = vkQueueSubmit(queue, n, si, f);
+    ReleaseSRWLockExclusive(&q_lock);
+    return r;
+}
+static void q_idle(void) { AcquireSRWLockExclusive(&q_lock); vkQueueWaitIdle(queue); ReleaseSRWLockExclusive(&q_lock); }
+static int fg_on_amd(void);
+static void dev_idle(void) { if (fg_on_amd()) q_idle(); else vkDeviceWaitIdle(dev); }
 static VkFormat depth_fmt;
 
 static VkSwapchainKHR swapchain;
@@ -372,7 +385,7 @@ static void img_destroy_later(Img *im) {
     Frame *f = &frames[fi];
     if (!im->img) return;
     if (f->ngarbage == 512) {   /* flush: wait for the GPU (rare) */
-        vkDeviceWaitIdle(dev);
+        dev_idle();
         for (int i = 0; i < f->ngarbage; i++) {
             vkDestroyImageView(dev, f->gview[i], 0); vkDestroyImage(dev, f->gimg[i], 0); img_free(gallocs[fi][i]);
         }
@@ -422,6 +435,20 @@ static int has_colorspace;         /* VK_EXT_swapchain_colorspace */
 static int world_drawn;            /* this frame has a 3D scene: highlights only then, menus and movies stay at paper white */
 
 volatile int g_vsync_paces;   /* read by nv2a.c (flip pacing) */
+static int g_fg;                          /* RC_FG (fx_fg.h) */
+static int pic_gen = -1;               /* settings (g_set_gen) the picture options were read from */
+static int sc_fg;                      /* frame generation of the swap chain: 0 none, 1 AMD, 4 NVIDIA */
+static int fg_kind(void);
+static int fg_hz;
+#ifdef _WIN32
+static int fg_make(const VkSwapchainCreateInfoKHR *ci, VkSwapchainKHR *sc);
+static void fg_free(void);
+static VkResult fg_sc_images(uint32_t *n, VkImage *img);
+#else
+static int fg_make(const VkSwapchainCreateInfoKHR *ci, VkSwapchainKHR *sc) { return 0; }
+static void fg_free(void) {}
+static VkResult fg_sc_images(uint32_t *n, VkImage *img) { return VK_ERROR_UNKNOWN; }
+#endif
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pdev, surface, &caps);
@@ -465,6 +492,10 @@ static int swapchain_create(void) {
         if (g_hwnd && GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
             EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) hz = (int)dm.dmDisplayFrequency;
 #endif
+        fg_hz = hz;
+        sc_fg = fg_kind();
+        if (sc_fg)   /* twice the pictures: not held back by the screen */
+            for (int k = 0; k < 2; k++) for (uint32_t i = 0; i < nm; i++) if (modes[i] == (k ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR)) pm = modes[i];
         g_vsync_paces = pm == VK_PRESENT_MODE_FIFO_KHR && hz >= 59 && hz <= 61;
         LOG("[gpu] present mode %d, display %d Hz%s\n", (int)pm, hz, g_vsync_paces ? ": vsync paces the flips" : "");
     }
@@ -479,14 +510,23 @@ static int swapchain_create(void) {
     ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     sc_transform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; ci.presentMode = pm; ci.clipped = VK_TRUE;
+    VkSwapchainKHR sc = 0;
+    if (sc_fg == 1 || fg_on_amd()) {   /* AMD's swap chain: the old one goes first */
+        for (uint32_t i = 0; i < 8; i++) if (sc_view[i]) { vkDestroyImageView(dev, sc_view[i], 0); sc_view[i] = 0; }
+        if (fg_on_amd()) fg_free(); else if (swapchain) vkDestroySwapchainKHR(dev, swapchain, 0);
+        swapchain = 0;
+        if (ci.minImageCount < 3) ci.minImageCount = 3;
+        if (sc_fg == 1 && !fg_make(&ci, &sc)) sc_fg = 0;
+    }
     ci.oldSwapchain = swapchain;
-    VkSwapchainKHR sc;
-    VKC(vkCreateSwapchainKHR(dev, &ci, 0, &sc));
+    if (!sc) VKC(vkCreateSwapchainKHR(dev, &ci, 0, &sc));
     for (uint32_t i = 0; i < 8; i++) if (sc_view[i]) { vkDestroyImageView(dev, sc_view[i], 0); sc_view[i] = 0; }
     if (swapchain) vkDestroySwapchainKHR(dev, swapchain, 0);
     swapchain = sc;
-    sc_count = 8;
-    vkGetSwapchainImagesKHR(dev, swapchain, &sc_count, sc_img);
+    sc_count = 0;   /* the exact count first: frame generation's versions of this function do not take a larger one */
+    if (sc_fg == 1) fg_sc_images(&sc_count, NULL); else vkGetSwapchainImagesKHR(dev, swapchain, &sc_count, NULL);
+    if (sc_count > 8) { LOG("[gpu] %u swap chain images\n", sc_count); return 0; }
+    if (sc_fg == 1) fg_sc_images(&sc_count, sc_img); else vkGetSwapchainImagesKHR(dev, swapchain, &sc_count, sc_img);
     for (uint32_t i = 0; i < sc_count; i++) {
         VkImageViewCreateInfo vci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, sc_img[i], VK_IMAGE_VIEW_TYPE_2D, sc_fmt};
         vci.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -706,7 +746,7 @@ static ZSurface *get_zs(uint32_t addr, int w, int h) {
         z = &zss[0];
         for (int i = 1; i < n_zss; i++) if (zss[i].last_frame < z->last_frame) z = &zss[i];
     }
-    if (z->dview) { vkDeviceWaitIdle(dev); vkDestroyImageView(dev, z->dview, 0); z->dview = 0; }   /* rare: grows only */
+    if (z->dview) { dev_idle(); vkDestroyImageView(dev, z->dview, 0); z->dview = 0; }   /* rare: grows only */
     img_destroy_later(&z->depth);
     z->addr = addr; z->w = w; z->h = h;
     if (!img_create(&z->depth, HP(w), HP(h), 1, depth_fmt,
@@ -1994,8 +2034,38 @@ static int vk_init(void) {
         f2.features.textureCompressionBC = (VkBool32)has_bc;
         if (!has_bc) LOG("[gpu] no BC texture compression: DXT textures are decoded on the CPU\n");
     }
-    float prio = 1.0f;
-    VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, qfam, 1, &prio};
+    static const float prio[16] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    VkDeviceQueueCreateInfo qci[16];
+    uint32_t n_qci = 0, qused[16] = {0}, qidx[3];
+    {   /* the renderer's queue, and for AMD's frame generation three more that must all be different */
+        uint32_t nq = 16;
+        VkQueueFamilyProperties qp[16];
+        vkGetPhysicalDeviceQueueFamilyProperties(pdev, &nq, qp);
+        qused[qfam] = 1;
+        fg_queues = 1;
+        for (int role = 0; role < 3 && fg_queues; role++) {       /* 0 present, 1 compute, 2 image acquire */
+            int pick = -1, score = -1;
+            for (uint32_t i = 0; i < nq; i++) {
+                if (qused[i] >= qp[i].queueCount || qused[i] >= 16) continue;
+                int comp = (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0, gfx = (qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0, sc;
+                VkBool32 pres = 0;
+                if (role == 0) {
+                    vkGetPhysicalDeviceSurfaceSupportKHR(pdev, i, surface, &pres);
+                    if ((!comp && !gfx) || !pres) continue;
+                    sc = i == qfam ? 2 : 1;
+                } else if (role == 1) { if (!comp) continue; sc = gfx ? 1 : 2; }
+                else sc = i == qfam ? 2 : 1;
+                if (sc > score) { score = sc; pick = (int)i; }
+            }
+            if (pick < 0) { fg_queues = 0; break; }
+            fg_family[role] = (uint32_t)pick; qidx[role] = qused[pick]++;
+        }
+        memset(qci, 0, sizeof qci);
+        for (uint32_t i = 0; i < nq; i++) if (qused[i]) {
+            qci[n_qci].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+            qci[n_qci].queueFamilyIndex = i; qci[n_qci].queueCount = qused[i]; qci[n_qci++].pQueuePriorities = prio;
+        }
+    }
     const char *dexts[16] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     uint32_t n_dexts = 1;
     {   /* parts of Vulkan 1.1 to 1.3 that AMD's library calls by their older names */
@@ -2009,7 +2079,7 @@ static int vk_init(void) {
                     if (!strcmp(ep[i].extensionName, want[k])) { dexts[n_dexts++] = want[k]; if (!k) has_memreq2 = 1; break; }
         free(ep);
     }
-    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, 1, &qci, 0, 0, n_dexts, dexts, 0};
+    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2, 0, n_qci, qci, 0, 0, n_dexts, dexts, 0};
     VKC(vkCreateDevice(pdev, &dci, 0, &dev));
     volkLoadDevice(dev);
 #ifdef _WIN32
@@ -2018,6 +2088,7 @@ static int vk_init(void) {
     sl_frame();
 #endif
     vkGetDeviceQueue(dev, qfam, 0, &queue);
+    for (int i = 0; i < 3 && fg_queues; i++) vkGetDeviceQueue(dev, fg_family[i], qidx[i], &fg_queue[i]);
     /* depth: D24S8 is not on every GPU (AMD, many Mali); D32S8 is on most. Shadow maps also sample it. */
     {
         const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
@@ -2133,7 +2204,7 @@ void gpu_init(void) {
     g_hwnd = linux_create_window();
     if (!g_hwnd) return;
 #endif
-    if (vk_init()) gpu_ok = 1;
+    if (vk_init()) { gpu_ok = 1; pic_gen = -1; }   /* the settings again: now it is known what the card can do */
 }
 
 static int ready(void) {
@@ -2163,7 +2234,7 @@ static int dlss_can(void) { return sl_can(SL_DLSS); }
 static int dlss_can(void) { return 0; }
 #endif
 static int pic_cols;                 /* host columns, as pic_lines */
-static int up_nis, pic_gen = -1, pic_lines;   /* pic_lines: host lines the game's picture fills in the window */
+static int up_nis, pic_lines;   /* pic_lines: host lines the game's picture fills in the window */
 static float pic_pp[8];
 static float env_pct(const char *name, float lo, float hi) {
     const char *e = getenv(name);
@@ -2184,6 +2255,8 @@ static void picture_read(void) {
     if (t) m = ratio >= 2 ? 3 : ratio > 1.6f ? 2 : ratio > 1 ? 1 : 0;
     if (m < 1 || m > 3) m = 0;
     up_nis = nis; up_ratio = t ? ratio : k[m]; up_bias = m;
+    g_fg = (e = getenv("RC_FG")) ? atoi(e) : 0;
+    if (g_fg != 0 && g_fg != 4) g_fg = 1;
 #ifdef _WIN32
     { const char *rf = getenv("RC_REFLEX"); sl_reflex(rf ? atoi(rf) : 0); }
 #endif
@@ -2233,7 +2306,7 @@ typedef struct {
 static int fx_debug(void);
 #include "fx_light.h"
 static int g_blur, g_mo_set;              /* RC_BLUR; a setting read with g_set_gen needs motion vectors */
-#define g_motion (g_mo_set || up_mode)
+#define g_motion (g_mo_set || up_mode || g_fg)
 static volatile int g_fx_lit, g_fx_fog;   /* RC_FX, RC_FOG, read with g_set_gen */
 static float fx_fogc[3];                  /* the game's own fog colour in the last fogged draw */
 static VkPipeline fx_pipe_light, fx_pipe_keep;
@@ -2567,6 +2640,10 @@ static void fx_before_clear(uint32_t flags) {
 
 #include "fx_motion.h"
 #include "fx_up.h"
+static void color_copy(VkCommandBuffer cb, Img *from, Img *to, int w, int h);
+static int pic_img(Img *im, int *iw, int *ih, int w, int h);
+static void fx_blur(VkCommandBuffer cb, Frame *f, Surface *s, int w, int h, VkDescriptorImageInfo depth, float zA, float zB);
+#include "fx_fg.h"
 
 static void color_copy(VkCommandBuffer cb, Img *from, Img *to, int w, int h) {
     barrier(cb, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2703,7 +2780,7 @@ static void fx_apply(void) {
     VkDescriptorImageInfo more[3] = {white, white, white};
     VkDescriptorImageInfo dt = {depth_sampler, z ? z->dview : 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const float *pj = fx_views[0].proj;
-    if (deep && (fx_kz_on || up_mode) && fx_merge_depth()) dt.imageView = fx_kz[fx_kz_at].view;
+    if (deep && (fx_kz_on || up_mode || g_fg) && fx_merge_depth()) dt.imageView = fx_kz[fx_kz_at].view;
     if (deep) t[0] = dt;
     if (deep) barrier(cb, &z->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (ub0 && (lit || foggy)) fx_light(cb, f, ub0, area[0], t[0], lit, foggy, more);
@@ -2734,6 +2811,10 @@ static void fx_apply(void) {
         s = b; w = ow; h = oh;
     }
     if (mv && (g_blur || fx_debug() >= 8)) fx_blur(cb, f, s, w, h, dt, pj[4], pj[5]);
+    if (mv && fx_kz_on && sc_fg) {
+        fg_scene_ok = 1; fg_chain[0] = s->addr; fg_nchain = 1; fg_taken = 0; fg_gw = s->aw; fg_gh = s->ah; fg_depth = &fx_kz[fx_kz_at];
+        memcpy(fg_proj, pj, sizeof fg_proj);
+    }
 }
 
 /* the view being drawn (the current surface clip) */
@@ -2858,6 +2939,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         int set = rt_set;
         fx_watch(v, nv, ni);
         if (set != rt_set && !select_targets()) return;   /* the scene ended here: this draw goes to the full-size set */
+        if (fx_done && fg_scene_ok) fg_hud_watch();
     }
     Frame *f = &frames[fi];
 
@@ -3450,7 +3532,7 @@ static int surface_changed(void) {
 #ifndef _WIN32
 /* the window's surface went away (Android: app in the background, a new native window on resume) */
 static void surface_recreate(void) {
-    vkDeviceWaitIdle(dev);
+    dev_idle();
     for (uint32_t i = 0; i < 8; i++) if (sc_view[i]) { vkDestroyImageView(dev, sc_view[i], 0); sc_view[i] = 0; }
     if (swapchain) { vkDestroySwapchainKHR(dev, swapchain, 0); swapchain = 0; }
     if (surface) vkDestroySurfaceKHR(inst, surface, 0);
@@ -3743,7 +3825,7 @@ static void hdr_check(void) {
     int on = hdr.want && !hdr.refused && (hdr.disp_on || hdr.force);
     if (on == hdr.on || !surface) return;
     hdr.on = on;
-    vkDeviceWaitIdle(dev);
+    dev_idle();
     swapchain_create();   /* clears hdr.on when the surface has no such format */
     if (hdr.on == on)
         LOG("[hdr] %s: paper white %.0f nits, highlights up to %.0f (screen: HDR %d, peak %.0f, SDR white %.0f)\n", on ? "on" : "off", hdr.paper, hdr.peak,
@@ -3775,29 +3857,77 @@ static float half_float(uint16_t h) {
     return h & 0x8000 ? -v : v;
 }
 
+static VkResult sc_acquire(VkSemaphore s, uint32_t *img) {
+#ifdef _WIN32
+    if (fg_on_amd()) return FG.fn.pOutAcquireNextImageKHR(dev, swapchain, 1000000000ull, s, 0, img);
+#endif
+    return vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, s, 0, img);
+}
+static VkResult sc_present(const VkPresentInfoKHR *pi) {
+#ifdef _WIN32
+    if (fg_on_amd()) return fg_present(pi);
+#endif
+    return vkQueuePresentKHR(queue, pi);
+}
+static int fg_kind(void) {
+#ifdef _WIN32
+    if (g_fg == 4 && sl_can(SL_FG)) return 4;
+    return fg_wanted();
+#else
+    return 0;
+#endif
+}
+/* the surface, through the filters of the whole picture, into the window's picture win (TRANSFER_DST) at dx, dy, dw x dh */
+static void picture_to(VkCommandBuffer cb, Frame *f, Surface *s, VkImage win, int dx, int dy, int dw, int dh) {
+    int cw, ch;
+    Img *pic = gamma_pass(cb, f, downsample(cb, s, dw, dh, &cw, &ch), cw, ch), *shown = picture_pass(cb, f, pic, cw, ch, dw, dh, &cw, &ch);
+    barrier(cb, shown, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
+    vkCmdBlitImage(cb, shown->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+}
+/* frame generation: the same picture without the HUD in fg_hud, vectors and depth in the window's size */
+static int fg_picture(VkCommandBuffer cb, Frame *f, Surface *s, int dx, int dy, int dw, int dh) {
+    if (!fg_images((int)sc_ext.width, (int)sc_ext.height)) return 0;
+    barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkClearColorValue black = {{0, 0, 0, 1}};
+    VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cb, fg_hud.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rg);
+    raw_barrier(cb, fg_hud.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    Surface t = *s;
+    t.color = fg_scene;
+    barrier(cb, &t.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    picture_to(cb, f, &t, fg_hud.img, dx, dy, dw, dh);
+    fg_scene = t.color;
+    barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return fg_map(cb, f, dx, dy, dw, dh);
+}
+
 static void submit_and_present(Surface *s) {
     Frame *f = &frames[fi];
+    int fg_ok = 0; float fg_jx = 0, fg_jy = 0;
     end_rendering();
 #ifdef _WIN32
     sl_mark(1);
 #endif
     hdr_check();
+    if (fg_kind() != sc_fg && surface) { dev_idle(); swapchain_create(); }
     uint32_t img = UINT32_MAX;
 #ifndef _WIN32
     if (linux_surface_lost) { linux_surface_lost = 0; linux_window_resized = 0; surface_recreate(); }
     if (linux_window_resized) {   /* Wayland may never report OUT_OF_DATE after a resize or fullscreen toggle */
         linux_window_resized = 0;
-        vkDeviceWaitIdle(dev);
+        dev_idle();
         swapchain_create();
     }
 #endif
     uint64_t ta = sched_now_100ns();
-    VkResult ar = swapchain && surface ? vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, f->acquired, 0, &img) : VK_ERROR_OUT_OF_DATE_KHR;
+    VkResult ar = swapchain && surface ? sc_acquire(f->acquired, &img) : VK_ERROR_OUT_OF_DATE_KHR;
     st_wait[1] += (double)(sched_now_100ns() - ta) / 1e4;
 #ifndef _WIN32
     if (ar == VK_ERROR_SURFACE_LOST_KHR) { linux_surface_lost = 1; img = UINT32_MAX; } else
 #endif
-    if (ar == VK_ERROR_OUT_OF_DATE_KHR) { if (surface) { vkDeviceWaitIdle(dev); swapchain_create(); } img = UINT32_MAX; }
+    if (ar == VK_ERROR_OUT_OF_DATE_KHR) { if (surface) { dev_idle(); swapchain_create(); } img = UINT32_MAX; }
     else if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) img = UINT32_MAX;
     VkCommandBuffer cb = f->cmd;
     overlay_draw(cb, f, s);
@@ -3837,15 +3967,21 @@ static void submit_and_present(Surface *s) {
             if (stretch) {}
             else if (wa > sa) dw = (int)(dh * sa + 0.5f); else dh = (int)(dw / sa + 0.5f);
             int dx = ((int)sc_ext.width - dw) / 2, dy = ((int)sc_ext.height - dh) / 2;
-            int cw, ch;
             pic_lines = dh; pic_cols = dw;
-            Img *pic = gamma_pass(cb, f, downsample(cb, s, dw, dh, &cw, &ch), cw, ch), *shown = picture_pass(cb, f, pic, cw, ch, dw, dh, &cw, &ch);
-            barrier(cb, shown, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-            VkImage src = shown->img;
-            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}},
-                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
-            vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+            int ok = sc_fg && fg_scene_ok && !menu_px && fg_in_chain(s->addr) && !conv;
+            if (ok && fg_taken != (int)s->addr) fg_take(s);   /* no HUD in this frame */
+            barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            picture_to(cb, f, s, win, dx, dy, dw, dh);
+            fg_ok = ok && fg_scene_ok && fg_picture(cb, f, s, dx, dy, dw, dh);
+            fg_jx = mo_jx * (float)dw / (float)(mo_wh[0] ? mo_wh[0] : 1); fg_jy = mo_jy * (float)dh / (float)(mo_wh[1] ? mo_wh[1] : 1);
+            static int view = -1;
+            if (view < 0) { const char *e = getenv("RC_FGVIEW"); view = e ? atoi(e) : 0; }
+            if (view == 2 && fg_ok) {
+                barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sc_ext.width, sc_ext.height, 1}};
+                vkCmdCopyImage(cb, fg_hud.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+                barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
         }
         if (menu_px) {   /* in-game menu panel (menu.c), centered, opaque */
             int w = menu_w < (int)sc_ext.width ? menu_w : (int)sc_ext.width;
@@ -3905,7 +4041,23 @@ static void submit_and_present(Surface *s) {
             }
             lay = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         }
-        raw_barrier(cb, sc_img[img], lay, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+#ifdef _WIN32
+        if (sc_fg == 1) fg_prepare(cb, fg_ok, fg_jx, fg_jy);
+        else if (sc_fg == 4) {
+            const uint32_t ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            SlImage im[3]; SlCamera k;
+            memset(im, 0, sizeof im); memset(&k, 0, sizeof k);
+            if (fg_ok) {
+                im[0] = (SlImage){(void *)fg_hud.img, (void *)fg_hud.view, (uint32_t)sc_fmt, ro, use, sc_ext.width, sc_ext.height};
+                im[1] = (SlImage){(void *)mo_img.img, (void *)mo_img.view, VK_FORMAT_R16G16_SFLOAT, ro, use, (uint32_t)mo_wh[0], (uint32_t)mo_wh[1]};
+                im[2] = (SlImage){(void *)fg_depth->img, (void *)fg_depth->view, VK_FORMAT_R32_SFLOAT, ro, use, (uint32_t)mo_wh[0], (uint32_t)mo_wh[1]};
+                up_camera(&k, fg_proj, (float)fg_gw, (float)fg_gh, mo_wh[0], mo_wh[1]);
+            }
+            sl_fg_frame(cb, im, &k, fg_ok, 1, sc_ext.width, sc_ext.height, (uint32_t)sc_fmt, sc_count);
+        }
+#endif
+        /* AMD's swap chain hands out plain images and wants them readable by shaders */
+        raw_barrier(cb, sc_img[img], lay, sc_fg == 1 ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
     vkEndCommandBuffer(f->up);
     vkEndCommandBuffer(cb);
@@ -3917,10 +4069,10 @@ static void submit_and_present(Surface *s) {
         si.waitSemaphoreCount = 1; si.pWaitSemaphores = &f->acquired; si.pWaitDstStageMask = &wst;
         si.signalSemaphoreCount = 1; si.pSignalSemaphores = &sc_done[img];
     }
-    VkResult sr = vkQueueSubmit(queue, 1, &si, f->fence);
+    VkResult sr = q_submit(1, &si, f->fence);
     if (sr != VK_SUCCESS) { LOG("[gpu] vkQueueSubmit failed %d\n", sr); gpu_ok = -1; return; }
     if (shoot) {
-        vkQueueWaitIdle(queue);
+        q_idle();
         char path[192];
         const char *pre = getenv("RC_SHOTPREFIX");   /* RC_SHOTPREFIX=<path prefix>: default out/shot_ */
         snprintf(path, sizeof path, "%s%05u.ppm", pre && *pre && strlen(pre) < 160 ? pre : "out/shot_", frame_no);
@@ -3966,13 +4118,13 @@ static void submit_and_present(Surface *s) {
 #ifdef _WIN32
         sl_mark(2);
 #endif
-        VkResult pr = vkQueuePresentKHR(queue, &pi);
+        VkResult pr = sc_present(&pi);
 #ifdef _WIN32
         sl_mark(3);
 #endif
         st_wait[2] += (double)(sched_now_100ns() - tp) / 1e4;
         if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && surface_changed())) {
-            vkDeviceWaitIdle(dev);
+            dev_idle();
             swapchain_create();
         }
 #ifndef _WIN32
@@ -3990,7 +4142,7 @@ static void submit_and_present(Surface *s) {
 /* the in-game menu changed the render scale: drop every surface, the next frame makes them again (the game redraws
  * all of them each frame). Called right after a submit, so the new command buffer uses none of them yet. */
 static void scale_apply(float want) {
-    vkDeviceWaitIdle(dev);
+    dev_idle();
     for (int k = 0; k < 2; k++) {
         for (int i = 0; i < n_rts_[k]; i++) img_destroy_later(&rts_[k][i].color);
         for (int i = 0; i < n_zss_[k]; i++) {
@@ -4092,6 +4244,7 @@ static void flip_impl(uint32_t addr) {
     fx_nviews = fx_done = fx_kz_on = 0;
     ms_rt = NULL; ms_zs = NULL;
     submit_and_present(s);
+    fg_scene_ok = fg_taken = 0;
     if (g_scale_req) { scale_user = (float)g_scale_req; g_scale_req = 0; }
     {
         static float seen; static int held;   /* a window being resized: wait until its size holds for 8 frames */

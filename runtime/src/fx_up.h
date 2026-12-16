@@ -74,7 +74,7 @@ static int up_dlss(VkCommandBuffer cb, const Img *color, Img *depth, int w, int 
     static int wh[5];
     const int now[5] = {w, h, ow, oh, up_mode};
     if (memcmp(wh, now, sizeof wh) || !up_out.img) {
-        vkDeviceWaitIdle(dev);
+        dev_idle();
         if (up_ctx) { ffx.Destroy(&up_ctx, NULL); up_ctx = NULL; }
         memset(up_wh, 0, sizeof up_wh); memset(wh, 0, sizeof wh);
         if (!up_image(ow, oh) || !(up_phases = sl_dlss_size(up_mode - 10, w, h, ow, oh))) return 0;
@@ -96,7 +96,7 @@ static int up_dlss(VkCommandBuffer cb, const Img *color, Img *depth, int w, int 
 static int up_size(int w, int h, int ow, int oh) {
     if (up_failed || !ffx_load()) return 0;
     if (up_wh[0] == w && up_wh[1] == h && up_wh[2] == ow && up_wh[3] == oh) return 1;
-    vkDeviceWaitIdle(dev);                /* the commands being recorded do not use it yet: it runs once a frame */
+    dev_idle();                /* the commands being recorded do not use it yet: it runs once a frame */
     if (up_ctx) { ffx.Destroy(&up_ctx, NULL); up_ctx = NULL; }
     memset(up_wh, 0, sizeof up_wh);
     if (!up_image(ow, oh)) { up_failed = 1; return 0; }
