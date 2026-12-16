@@ -1,0 +1,4 @@
+# tools/hdtex: install PyTorch with CUDA first (https://pytorch.org), then: pip install -r tools/hdtex/requirements.txt
+spandrel
+numpy
+Pillow

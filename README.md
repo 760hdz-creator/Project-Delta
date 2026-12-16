@@ -32,7 +32,7 @@ for 64-bit Windows, with its own Vulkan renderer. No emulator.
 - [Screenshots](#screenshots)
 - [Launcher and settings](#launcher-and-settings)
 - [Texture pack](#texture-pack)
-  - [AI upscale pack](#ai-upscale-pack-every-texture)
+  - [Project Delta HD textures](#project-delta-hd-textures-whole-game)
 - [Controls](#controls)
 - [How it works](#how-it-works)
 - [Building from source (developers)](#building-from-source-developers)
@@ -82,7 +82,7 @@ Early, but the game runs. Tested on Windows 11.
 | Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
 | Movies (XMV) | Menu and intro movies play |
 | Installer and launcher | Built: installs from your disc image, all display and graphics settings |
-| Texture pack | SWRC Reskin-Remaster (PC) works; AI upscale of every texture (Real-ESRGAN), see [Texture pack](#texture-pack) |
+| Texture pack | SWRC Reskin-Remaster (PC) works; our own HD textures for the whole game, see [Texture pack](#texture-pack) |
 | Release | Not yet |
 
 ## Screenshots
@@ -140,9 +140,9 @@ pack version as it loads. About 750 textures are covered: weapons, HUD, characte
 Models whose Xbox textures carry a light mask (Delta Squad, droids, Geonosians, the weapons in your hands) keep that
 mask and the Xbox brightness, so they stay lit by the scene instead of glowing.
 
-### Xbox textures and the HD texture pack
+### Xbox textures and the Reskin-Remaster pack
 
-The game's own Xbox textures are on the left and the HD texture pack is on the right. Each pair is two frames in a
+The game's own Xbox textures are on the left and the Reskin-Remaster pack is on the right. Each pair is two frames in a
 row of the same run, the first drawn with the pack and the next without it, so everything else is identical. The
 yellow boxes mark what changed, and the numbers match the notes under each picture.
 
@@ -170,23 +170,31 @@ no textures for Wookiee characters.
 
 ![Kashyyyk loading dock: Xbox textures and HD texture pack](docs/images/cmp_hd_wookiee.jpg)
 
-### AI upscale pack (every texture)
+### Project Delta HD textures (whole game)
 
-The Reskin-Remaster pack covers about 750 textures, and much of its art is close to the Xbox resolution, so most
-walls and ground look the same. The **AI upscale** pack covers the whole game instead. In **Texture Pack & Mods**,
-press **BUILD AI PACK**: `tools/upscale_pack.py` takes every texture of your own copy of the game (the texture
-packages and the levels, about 1,400 textures) and upscales it 4x with
-[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) on your graphics card. It takes about 45 minutes and needs
-1.2 GB. Textures are wrapped at the edges first, so tiling walls and floors get no seams. Each texture keeps its alpha
-channel, so light masks and cut-outs still work. Interface art, fonts, reflection maps and normal (bump) maps are left alone. The
-pack is made from your files and stays on your PC. One pack is used at a time.
+Our own pack: the game's textures at 4x, made from your copy of the game. It covers about 1,800 textures: levels,
+skies, characters, the weapons in your hands, vehicles, effects, the HUD, menus and fonts. Two models enlarge the
+colour and the pack uses their average: 4xTextureDAT2 for crisp stone, metal and panels, and Real-ESRGAN for natural
+noise. Masks for glow, gloss and cut-outs are enlarged without a model, so light and shadow work as before. Normal
+maps and reflection maps stay as they are.
 
-The extra detail shows at a render resolution of 3x or more, and up close; at the default 2x the game draws most
-surfaces with small mipmaps anyway.
+The pack isn't a download. You make it on your PC, with an NVIDIA graphics card, in about an hour:
 
-![Geonosis: Xbox textures and AI upscale pack](docs/images/cmp_ai_geonosis.jpg)
+1. Install Python, [PyTorch](https://pytorch.org) with CUDA, and `pip install -r tools/hdtex/requirements.txt`.
+2. Put the models
+   [4xTextureDAT2_otf.safetensors](https://github.com/Phhofm/models/releases/tag/4xTextureDAT2_otf) and
+   [RealESRGAN_x4plus.pth](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.1.0) in one folder, and get
+   [texconv.exe](https://github.com/microsoft/DirectXTex/releases).
+3. Run `python tools/hdtex/make_pack.py --game <install>/game --out <install>/texturepacks/hd --models <folder>
+   --texconv <texconv.exe>`. If it stops, run it again and it goes on where it was.
+4. In the launcher, open **Texture Pack & Mods** and switch **Use the HD textures** on.
 
-![Kashyyyk: Xbox textures and AI upscale pack](docs/images/cmp_ai_kashyyyk.jpg)
+One pack is used at a time. The extra detail shows most up close and at a render resolution of 3x or more. Credits for
+the models are in [tools/hdtex/ATTRIBUTION.md](tools/hdtex/ATTRIBUTION.md).
+
+![DC-17m and visor: Xbox textures and Project Delta HD textures](docs/images/cmp_hdpack_weapon.jpg)
+
+![Prologue cockpit: Xbox textures and Project Delta HD textures](docs/images/cmp_hdpack_cockpit.jpg)
 
 <div align="center">
 

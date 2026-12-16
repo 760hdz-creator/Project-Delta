@@ -407,11 +407,6 @@ bool ImportPack(const std::wstring& dir, const std::wstring& src) {
                        L"The import failed.");
 }
 
-// AI upscale of the game's own textures (Real-ESRGAN on the GPU, ~45 min): texturepacks\ai
-bool UpscalePack(const std::wstring& dir) {
-    return RunPackTool(dir, L"upscale_pack.py", L"", dir + L"\\texturepacks\\ai", L"upscale.log", L"The AI upscale failed.");
-}
-
 bool Play(const std::wstring& dir) {
     SetEnvironmentVariableW(L"RC_NOUPDATE", L"1");   // the launcher already checked
     wchar_t mode[32] = L"";

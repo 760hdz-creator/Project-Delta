@@ -77,6 +77,7 @@ std::wstring g_dir;               // the install (empty: none)
 char g_dirBuf[MAX_PATH * 3];      // install folder field
 char g_isoBuf[MAX_PATH * 3];      // disc image field
 char g_packBuf[MAX_PATH * 3];     // texture pack (.7z or folder)
+char g_hdBuf[MAX_PATH * 3];       // our HD pack's folder
 bool g_desktop = true, g_startMenu = true;
 int g_tab;
 enum { TabDeploy, TabDisplay, TabControls, TabMods, TabDiag, TabCount };
@@ -636,18 +637,6 @@ void StartPackImport()
         Play(ok ? g_sConfirm : g_sError);
     });
 }
-void StartUpscale()
-{
-    if (!Installed()) { Toast("Install the game first"); return; }
-    AddLog("AI upscale: building the pack (about 45 minutes)", Cyan());
-    SetStatus("AI UPSCALE", kAmber);
-    RunJob("upscale", [] { return core::UpscalePack(g_dir); }, [](bool ok) {
-        AddLog(ok ? "AI pack ready." : "AI upscale: " + core::Utf8(core::g_error), ok ? kGreen : kRed);
-        SetStatus(ok ? "READY" : "ERROR", ok ? kGreen : kRed);
-        if (ok) SetIni("RC_HDTEX", core::Utf8(g_dir + L"\\texturepacks\\ai"));
-        Play(ok ? g_sConfirm : g_sError);
-    });
-}
 void DoPlay()
 {
     if (!Installed()) { g_tab = TabDeploy; Toast("Install the game first"); return; }
@@ -1151,32 +1140,31 @@ void ModsTab(ImVec2 a, ImVec2 b)
     }
     ImGui::EndGroup();
     y += ch + S(14);
-    // the AI upscale card: the game's own textures, 4x through Real-ESRGAN (tools/upscale_pack.py)
-    const float ch2 = S(140);
-    const std::wstring aiDir = SettingsDir() + L"\\texturepacks\\ai";
-    const bool haveAi = core::Exists(aiDir + L"\\index.txt");
-    const bool aiOn = hd == core::Utf8(aiDir);
+    // the HD pack card: a folder made with tools/hdtex/make_pack.py from the player's own copy of the game
+    const float ch2 = S(194);
+    const bool hdOn = !hd.empty() && hd != core::Utf8(packDir);
+    if (!g_hdBuf[0]) snprintf(g_hdBuf, sizeof g_hdBuf, "%s", hdOn ? hd.c_str() : core::Utf8(SettingsDir() + L"\\texturepacks\\hd").c_str());
+    const bool haveHd = core::Exists(core::Wide(g_hdBuf) + L"\\index.txt");
     dl->AddRectFilled(V(x0, y), V(x0 + fw, y + ch2), kCard, S(6));
-    dl->AddRect(V(x0, y), V(x0 + fw, y + ch2), aiOn ? Rgba(34, 197, 94, 0.5f) : Cyan(0.22f), S(6));
-    Text(dl, g_fDisplay, V(x0 + S(12), y + S(10)), kText, "AI upscale (Real-ESRGAN, every texture)", S(0.6f));
+    dl->AddRect(V(x0, y), V(x0 + fw, y + ch2), hdOn ? Rgba(34, 197, 94, 0.5f) : Cyan(0.22f), S(6));
+    Text(dl, g_fDisplay, V(x0 + S(12), y + S(10)), kText, "Project Delta HD textures (whole game)", S(0.6f));
     ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(34)));
     ImGui::PushTextWrapPos(x0 + fw - S(12));
     ImGui::PushFont(g_fUiSm);
     ImGui::PushStyleColor(ImGuiCol_Text, kText2);
-    ImGui::TextWrapped("Upscales every texture of your copy of the game 4x on your graphics card (walls, ground, characters, "
-                       "weapons; about 45 minutes, 1.2 GB). Sharpest at a render resolution of 3x or more. One pack is used at a "
-                       "time: switching this on switches the Reskin-Remaster pack off.");
+    ImGui::TextWrapped("The game's own textures at 4x: levels, skies, characters, weapons, HUD and fonts. The pack is made from your "
+                       "copy of the game with tools/hdtex (see the README); pick its folder here. One pack is used at a time.");
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::PopTextWrapPos();
-    ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(88)));
-    if (HudButton("aibuild", haveAi ? "REBUILD" : "BUILD AI PACK", V(S(150), S(40)), BtnCyan, !g_busy && Installed())) StartUpscale();
-    ImGui::SetCursorScreenPos(V(x0 + S(172), y + S(88)));
-    bool on2 = aiOn;
+    ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(84)));
+    PathField("hdpack", "HD PACK FOLDER", g_hdBuf, sizeof g_hdBuf, true, nullptr, fw - S(24));
+    ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(142)));
+    bool on2 = hdOn;
     ImGui::BeginGroup();
-    if (Switch("aitoggle", haveAi ? "Use the AI pack" : "Use the AI pack (build it first)", &on2, fw - S(184))) {
-        if (on2 && !haveAi) { on2 = false; Toast("Build the AI pack first"); }
-        else SetIni("RC_HDTEX", on2 ? core::Utf8(aiDir) : "");
+    if (Switch("hdtoggle", haveHd ? "Use the HD textures" : "Use the HD textures (no pack in this folder)", &on2, fw - S(24))) {
+        if (on2 && !haveHd) { on2 = false; Toast("No texture pack in this folder (index.txt is missing)"); }
+        else SetIni("RC_HDTEX", on2 ? g_hdBuf : "");
     }
     ImGui::EndGroup();
     y += ch2 + S(14);
@@ -1308,7 +1296,7 @@ void RightRail(ImVec2 a, ImVec2 b)
     kv("Display", DisplaySummary());
     kv("VSync", Ini("RC_VSYNC") == "0" ? "OFF" : "ON");
     kv("Render scale", (Ini("RC_SCALE").empty() ? std::string("2") : Ini("RC_SCALE")) + "x");
-    kv("Texture pack", Ini("RC_HDTEX").empty() ? "OFF" : Ini("RC_HDTEX").find("reskin") != std::string::npos ? "RESKIN-REMASTER" : "AI UPSCALE", Ini("RC_HDTEX").empty() ? kText2 : kGreen);
+    kv("Texture pack", Ini("RC_HDTEX").empty() ? "OFF" : Ini("RC_HDTEX").find("reskin") != std::string::npos ? "RESKIN-REMASTER" : "HD TEXTURES", Ini("RC_HDTEX").empty() ? kText2 : kGreen);
     kv("Updates", g_releaseState == 0 ? "checking" : g_releaseState == 2 ? "offline" : g_release.newer ? "v" + g_release.tag + " ready" : "up to date",
        g_release.newer ? Accent() : kText);
 }

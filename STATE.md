@@ -304,17 +304,8 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - Open: "level audio before the main menu" (no non-movie stream is audible during the intro in a no-input boot;
   the 48 kHz stream 01090FA0 that starts at the end of the intro is the menu music); laser sound quality.
 
-## AI upscale pack (2026-12-07 ~9:00 PM)
-- tools/upscale_pack.py: every DXT1/3/5 texture of game/Textures/*.utx + game/LinearMaps/*.ctm (levels carry their
-  own copies; deduped by level-0 CRC; 1419 textures, 5119 index lines, 1.2 GB, ~45 min on an RTX 4080).
-  Wrap-pad 1/8, realesrgan-ncnn-vulkan x4plus (colour), Lanczos (alpha), crop, cap 2048, texconv -dx9 -sepalpha
-  (WITHOUT -sepalpha texconv premultiplies when filtering mips: colour under alpha 0 went black -> squad black).
-  Skipped: interface/font packages, names with env/spec/cube (bump/reflection stages), HUD*, < 32 px.
-  Tools downloaded to toolchain/upscale. Resumable (work dir out/.../<out>.work).
-- Launcher Texture Pack page: "AI upscale" card (BUILD AI PACK -> core::UpscalePack -> <install>/texturepacks/ai,
-  switch sets RC_HDTEX). One pack at a time. Kit ships Pillow (package.py) + tools/upscale_pack.py.
-- Result: barely visible at RC_SCALE=2 (mips), clear at RC_SCALE=4 close-up (README cmp_ai_*.jpg).
-  Dev pack is at out/texturepacks/ai.
+## AI upscale pack: REMOVED (2026-12-16)
+- tools/upscale_pack.py, its launcher card and its output are gone; replaced by tools/hdtex (last section).
 
 ## Weapon sounds silent: streams routed into mix-in buffers (2026-12-07 ~9:45 PM)
 - XACT plays shots/impacts/3D sounds as mono streams with IDirectSoundStream_SetOutputBuffer (0x329440) into a
@@ -322,13 +313,30 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   only, >= 10) downmix to nothing -> -100 dB. Now Stream.outbuf: mixed at the buffer's levels x stream volume.
   GEO_04A firing: RMS during bursts 0.06 -> 0.10-0.19, peaks 0.26 -> 0.5-0.8; background 0.01.
 
-## AI pack: normal maps excluded (2026-12-07 ~10:40 PM)
-- Upscaled normal/bump maps (Normals groups, *bump*, *normal*, *dot3*) made lit floors and walls black
-  (Kamino hangar, 10% of the frame). upscale_pack.py skips them now; dev pack index filtered (index.full.txt kept).
-- README screenshots retaken at RC_SCALE=4 with the AI pack (out/gm/aipro4_*, aigeo_06000).
 
 ## Open (2026-12-07 ~10:50 PM)
 - Intro movie audio choppy (LECIntro.xmv player starved: Process every 400-900 ms; cause not found).
 - User reports stutter in gameplay; not profiled yet.
 - User heard level audio before the main menu; not reproduced, asked when.
 - Weapon sounds fixed (a944c93); user has not confirmed by ear yet.
+
+## Project Delta HD textures (2026-12-16)
+- tools/hdtex/make_pack.py (core: upscale.py), same method as Project Gauntlet: average of 4xTextureDAT2_otf and
+  RealESRGAN_x4plus, Lanczos alpha, low-frequency colour match, cap 2048, texconv -dx9 -sepalpha. Needs PyTorch, so it
+  runs from the command line, not the launcher. Resumable (<out>.work). 1788 textures, 5944 index lines, 2.8 GB, about
+  75 min. Dev pack: out/texturepacks/hd. LOCAL ONLY: never publish a pack, only the tools.
+- Padding: DAT2 draws worm patterns over a whole texture when its border repeats the edge texels. Non-wrapping
+  textures are padded with a mirror ("reflect").
+- Uncompressed package textures are linear; the guest uploads them swizzled, so the index has the CRC of the swizzled
+  bytes. Only the skies, fighter and terrain layers of that format are included.
+- The old skip rule startswith("hud") also skipped HudArms* (first-person weapons and arms); they are included now.
+- Skipped: normal/bump/env/spec maps (upscaled normal maps made lit floors black) and the controller button icons.
+- Launcher: "Project Delta HD textures" card, folder field + switch (RC_HDTEX).
+- Tested at RC_SCALE=4: PRO, GEO_01A, RAS_01A, YYY_01B, no fatals, HUD/fonts/characters/weapons right. YYY_01B holds
+  60.0 fps with and without the pack (worst frame about 20 ms). RC_SHOT runs show ~36 fps: that is the dump itself.
+- The other maps and multiplayer have not been looked at with the pack. tools/package.py was not run after its edit.
+
+## Open: Kamino corridor lighting flicker (2026-12-16)
+- PRO after the cockpit scene (Kaminoan in front of the round training tunnels): floor, wall and console pieces lose
+  their light and go black for single frames, different pieces each frame. NOT the pack: also with RC_HDTEX unset
+  (frames 4200 / 4201 in one run: 0.0% / 6.7% black pixels). Cause not found.
