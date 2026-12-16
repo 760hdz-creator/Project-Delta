@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rt.h"
+#include "hdmovie.h"
 
 volatile double g_input_t0;   /* RC_INPUTSYNC: input script time zero */
 
@@ -289,6 +290,7 @@ static void load_map_hook(X86Context *c) {
     LOG("[level] %s\n", m);
 }
 
+extern volatile uint32_t g_vblanks;
 /* recomp/hooks.txt entry hooks (RC_HOOKLOG=1 logs registers and the first stack slots) */
 void x86_hook(X86Context *c, uint32_t va) {
     if (va == 0x124114) { load_map_hook(c); return; }
@@ -305,6 +307,14 @@ void x86_hook(X86Context *c, uint32_t va) {
          * flag the change once, so the game sees an insertion and calls XInputOpen. */
         uint32_t t = ARG(0), m = pad_mask();
         if (RD32(t) != m) { WR32(t, m); WR32(t + 4, RD32(t + 4) | (m ^ RD32(t + 8))); }
+        return;
+    }
+    if (va == 0x2D4715) {   /* XMV writes a picture: (decoder, D3DSurface *) */
+        uint32_t d = ARG(0), at = 0;
+        const char *path = NULL;
+        for (; at < 0x180 && !(path && strstr(path, ".xmv")); at += 4) path = fs_path_of(RD32(d + at));   /* its file handle */
+        if (getenv("RC_XMVLOG")) LOG("[xmv] vb %u game %u t %u base %u | time %u surface %08X file %s at +%X\n", g_vblanks, RD32(0x3A9028), (unsigned)(sched_now_100ns() / 10000), RD32(d + 0xB8), RD32(d + 0xE4), RD32(ARG(1) + 4), path ? path : "?", at - 4);
+        if (path) hdmovie_show(path, RD32(d + 0xE4) + RD32(d + 0xC8), RD32(ARG(1) + 4) & 0x03FFFFFF);
         return;
     }
     static int on = -1;

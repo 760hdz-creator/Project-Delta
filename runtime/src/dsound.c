@@ -656,7 +656,10 @@ int dsound_vcall(X86Context *c, uint32_t va) {
         stream_complete(c, s);
         if (pk) {
             uint32_t buf = RD32(pk), size = RD32(pk + 4), pdone = RD32(pk + 8), pstat = RD32(pk + 12);
-            uint32_t evh = RD32(pk + 16), pctx = RD32(pk + 24);
+            /* +16 is a union: pContext for a stream with a callback, else hCompletionEvent. The context was read from +24, past
+             * the structure: XMV, which passes each packet's time there to keep the picture with the sound, got stack garbage
+             * and now and then waited for ever (intro, trailer). */
+            uint32_t evh = s->callback ? 0 : RD32(pk + 16), pctx = s->callback ? RD32(pk + 16) : 0;
             if (dslog()) LOG("[dsound] stream %08X Process buf %08X size %X ev %X\n", s->guest, buf, size, evh);
             if (avlog() && s->callback)
                 LOG("[avsync] %.1f ms stream %08X Process %u bytes, queued %u bytes, %d packets\n", host_ms(), s->guest,

@@ -588,6 +588,13 @@ static void pfifo_kick(uint32_t put) {
     stats_dump();
 }
 
+static void vblank_late(void);
+
+static uint32_t pmc_pending(void) {   /* PMC_INTR_0: which units have an interrupt waiting */
+    return (*reg(0x2100) & *reg(0x2140) ? 1u << 8 : 0) | (*reg(0x400100) & *reg(0x400140) ? 1u << 12 : 0) |
+           (*reg(0x600100) & *reg(0x600140) ? 1u << 24 : 0);
+}
+
 uint32_t mmio_read(uint32_t a, int size) {
     uint32_t v;
     sched_maybe_yield();   /* register polling loops */
@@ -610,8 +617,7 @@ uint32_t mmio_read(uint32_t a, int size) {
         switch (off & ~3u) {
         case NV_PMC_BOOT_0: v = 0x02A000A3; break;
         case 0x000100:                                    /* PMC_INTR_0: pending sources */
-            v = (*reg(0x2100) & *reg(0x2140) ? 1u << 8 : 0) | (*reg(0x400100) & *reg(0x400140) ? 1u << 12 : 0) |
-                (*reg(0x600100) & *reg(0x600140) ? 1u << 24 : 0);
+            v = pmc_pending();
             break;
         case NV_PTIMER_TIME0: v = (uint32_t)(sched_now_100ns() * 100) << 5; break;
         case NV_PTIMER_TIME1: v = (uint32_t)((sched_now_100ns() * 100) >> 27); break;
@@ -669,6 +675,11 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     }
     switch ((a - NV_BASE) & ~3u) {
     case 0x600800: g_crtc_start = v; if (pb_frame > 0) LOG("[crtc] start %08X tid %lu\n", v, GetCurrentThreadId()); break;
+    case 0x000140:   /* PMC_INTR_EN_0. D3D's ISR turns interrupts off and its DPC turns them on again: one that came in between
+                      * fires now, as on the hardware (it was lost until the next one) */
+        if (v & 3) vblank_late();
+        if ((v & 3) && pmc_pending()) kernel_raise_irq(3);   /* NV_GPU_IRQ */
+        break;
     case NV_USER_PUT: pfifo_kick(v); break;
     case 0x400720:   /* PGRAPH FIFO access: the ISR re-enables it after a software method; the pusher resumes */
         if ((v & 1) && pb_trapped) {
@@ -716,9 +727,28 @@ int nv2a_overlay(NvOverlay *o) {
 #define NV_GPU_IRQ      3
 
 volatile uint32_t g_vblanks;   /* vblank interrupts raised (main.c x86_in port 0x80C0: video field) */
-void nv2a_vblank(void) {
+static int vb_owed;            /* vertical blanks that came while the last one was not acknowledged yet */
+static void vblank_raise(void) {
     g_vblanks++;
-    gpu_vblank();
+    {   /* RC_VBLOG=1: our vertical blanks and those the game counted (D3D device + 0x1DE8) */
+        static int on = -1;
+        if (on < 0) on = getenv("RC_VBLOG") != NULL;
+        if (on && g_vblanks % 600 == 0) LOG("[vblank] %u raised, %u counted by the game\n", g_vblanks, RD32(0x3A9028));
+    }
     *reg(NV_PCRTC_INTR) |= 1;
     if (*reg(NV_PCRTC_INTR_EN) & 1) kernel_raise_irq(NV_GPU_IRQ);
+}
+/* The D3D DPC runs our pusher, and a flip waits for the display in there, up to a whole frame. Two vertical blanks in one such
+ * wait were one interrupt, and during movies the game's count of them ran at half rate: half speed, choppy sound, and the intro
+ * sometimes never started (always the same video field). The late one follows when the DPC turns interrupts on again (not at the
+ * acknowledgement: the ISR repeats that until the flag stays clear). */
+static void vblank_late(void) {
+    if (!vb_owed || (*reg(NV_PCRTC_INTR) & 1)) return;
+    vb_owed--;
+    vblank_raise();
+}
+void nv2a_vblank(void) {
+    gpu_vblank();
+    if ((*reg(NV_PCRTC_INTR) & *reg(NV_PCRTC_INTR_EN) & 1)) { if (vb_owed < 4) vb_owed++; return; }
+    vblank_raise();
 }

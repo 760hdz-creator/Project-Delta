@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <stdlib.h>
 #include "rt.h"
+#include "hdmovie.h"
 
 #define STATUS_SUCCESS 0x00000000u
 #define ST_NO_MORE_FILES 0x80000006u
@@ -239,6 +240,7 @@ void fs_close(Handle *h) {
     if (!f) return;
     if (f->find != INVALID_HANDLE_VALUE) FindClose(f->find);
     CloseHandle(f->h);
+    hdmovie_close(f->guest_path);
     free(f);
     h->host = NULL;
 }
@@ -246,6 +248,10 @@ void fs_close(Handle *h) {
 static FsFile *file_of(uint32_t handle) {
     Handle *h = handle_get(handle);
     return (h && h->kind == H_FILE) ? h->host : NULL;
+}
+const char *fs_path_of(uint32_t handle) {   /* the guest path of an open file, or NULL */
+    FsFile *f = file_of(handle);
+    return f ? f->guest_path : NULL;
 }
 
 static void signal_event(uint32_t ev_handle) {

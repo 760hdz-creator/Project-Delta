@@ -80,8 +80,9 @@ Early, but the game runs. Tested on Windows 11.
 | All 78 maps | Every campaign, multiplayer and briefing map loads (map sweep, `tools/level_sweep.py`) |
 | Rendering | Bump-mapped armor, weapons and world, fog, gamma ramp; compared with Xbox footage |
 | Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
-| Movies (XMV) | Menu and intro movies play |
+| Movies (XMV) | The intro and the trailer play at the right speed with their sound; optional HD movies, made on your PC. The extras in the menu are not checked yet |
 | Installer and launcher | Built: installs from your disc image, all display and graphics settings |
+| PC graphics settings | Built: ray and path traced lighting, materials, upscaling (FSR 3, DLSS), frame generation, HDR, fog, field of view; tried on one NVIDIA card only, see [Launcher and settings](#launcher-and-settings) |
 | Texture pack | SWRC Reskin-Remaster (PC) works; our own HD textures for the whole game, see [Texture pack](#texture-pack) |
 | Release | Not yet |
 
@@ -212,6 +213,15 @@ The pack isn't a download. You make it on your PC, with an NVIDIA graphics card,
 
 One pack is used at a time. The extra detail shows most up close and at a render resolution of 3x or more. Credits for
 the models are in [tools/hdtex/ATTRIBUTION.md](tools/hdtex/ATTRIBUTION.md).
+
+The movies can be enlarged too, to 1440x1080. The game keeps playing its own movie for the sound and the timing, and
+shows the larger picture. You need an NVIDIA card, about 4 GB of disk space and [ffmpeg](https://ffmpeg.org):
+
+1. Download
+   [realesr-general-x4v3.pth](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0).
+2. Run `python tools/hdtex/movies.py <install>/game/Movies <install>/movies --model <realesr-general-x4v3.pth>`.
+   Movies that are done are skipped when you run it again.
+3. The launcher's switch **Show the HD movies** is on as soon as that folder has movies.
 
 ![DC-17m and visor: Xbox textures and Project Delta HD textures](docs/images/cmp_hdpack_weapon.jpg)
 

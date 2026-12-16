@@ -299,8 +299,7 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   with 30-85 ms of audio, so each stream runs dry (RC_AVSYNCLOG=1 logs "Process ... queued" / "ran dry").
   Profile (RC_PROF): the host thread is mostly idle in sched_run, i.e. every guest thread waits; not CPU-bound.
   Tried and reverted (no effect): completing movie packets 200 ms early; polling stream completions from the DPC
-  thread. Next: find what the player (main thread 8F001E40) waits on during the intro (RC_THREADDUMP=1, module
-  of the idle RIP), e.g. a timer/vblank/APU-time pacing mismatch.
+  thread. Cause found 2026-12-16: the movie ran at half speed, see "HD movies" at the end.
 - Open: "level audio before the main menu" (no non-movie stream is audible during the intro in a no-input boot;
   the 48 kHz stream 01090FA0 that starts at the end of the intro is the menu music); laser sound quality.
 
@@ -315,7 +314,7 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 
 
 ## Open (2026-12-07 ~10:50 PM)
-- Intro movie audio choppy (LECIntro.xmv player starved: Process every 400-900 ms; cause not found).
+- Intro movie audio choppy: FIXED 2026-12-16, see "HD movies" at the end.
 - User reports stutter in gameplay; not profiled yet.
 - User heard level audio before the main menu; not reproduced, asked when.
 - Weapon sounds fixed (a944c93); user has not confirmed by ear yet.
@@ -394,13 +393,35 @@ files in game/Movies, not Bink).
   - fx_rt.h: the rays' scene is built from the ring buffers each frame (one geometry per draw, the draw's matrix as its
     transform), about 1 ms; rays and smoothing about 2 to 4 ms at 1440 lines. rt.comp casts, rtdn.comp smooths. No external
     denoiser. fx_vp.h runs vertex programs on the CPU for four points to get the place of those draws.
-  - Left out of the rays: the weapon (own lens), the sky (drawn between two flat quads with depth function ALWAYS), all that
-    is off screen. The game's own projected shadows stay; the rays add no sun shadow, it would be there twice.
+  - Left out of the rays: the weapon (own lens), the sky (all between the first and the last of the frame's flat quads with
+    depth function ALWAYS: two on GEO_01A, six on YYY_06C), all that is off screen. The game's own projected shadows stay; the rays add no sun shadow, it would be there twice.
   - Check after any change there: RC_RTLOG=1 (camera rays against the depth buffer, 99 to 100 % within 1 %), RC_FXDEBUG=11
     shows it, 3 the light, 12 the openness. RC_NORT=1 = a card without ray queries. RC_RTGI, RC_RTAO in percent.
   - Materials, smooth characters and hero light are in the game's own shader (nv2a.frag FX, a specialization constant; 0 =
     compiled as before) with the real normals and the game's lights. fx_kind() decides per draw.
-  - No water reflections: only two multiplayer arenas (Detention, Hanging Garden) have water surfaces.
+  - No water reflections (Gauntlet has them): by the maps' object tables only multiplayer Detention (two FluidSurfaceInfo) and
+    Hanging Garden (MP_Puddle) have water surfaces, and multiplayer is split screen, where lighting effects are off.
+  - New shader pipelines (FX bits) are built on the thread; the plain shader draws until they are ready, so that no new effect
+    stops the game. Before, each first use cost up to 0.9 s.
   - The white picture on PRO around frame 4560 is the game's own fade between cockpit and hangar.
   - Tested: GEO_01A and PRO, validation, all settings on together, with FSR 3 and a turning camera. Not tested: other maps,
     split screen, cards other than this one.
+
+## HD movies, and movies at half speed FIXED (2026-12-16)
+- tools/hdtex/movies.py makes one .gtm per XMV (format in its docstring: JPEG pictures and their times). runtime/src/hdmovie.c
+  decodes ahead on a thread. The hook on 0x2D4715 (a decoded picture goes to a surface) gives file, time and surface; the
+  overlay and the texture path then show the picture of that time. RC_HDMOVIES=<folder> or 0, RC_HDMLOG=1.
+- Our set is in out/hdmovies (3.3 GB, ignored by git, never published). LECIntro was made with the slower BHI model.
+- The texture path (extras, Menu_BG) has not been seen working: Menu_BG is decoded on the title screen but never drawn there,
+  with or without HD. The extras have not been opened in the menu.
+- Every movie ran at half speed, which starved its sound. Three causes, all ours:
+  1. The D3D DPC runs our pusher, and a flip waits there for the display. Two vertical blanks in one wait became one
+     interrupt, so the game counted every second one (0x3A9028). nv2a_vblank now keeps the late one and raises it when the
+     DPC writes PMC_INTR_EN (0x140). Not at the acknowledgement: the ISR repeats that until the flag is clear.
+  2. An interrupt that came while PMC_INTR_EN was 0 was lost. It is raised when 0x140 is written again. Before, the intro
+     sometimes never started, because XMV waits for an even field.
+  3. XMEDIAPACKET +16 is a union (pContext or hCompletionEvent); the context was read from +24. XMV passes each packet's time
+     there, got stack garbage, and sometimes waited for ever in the middle of a movie.
+- Check: RC_VBLOG=1 (blanks raised and counted, must stay within a few), RC_XMVLOG=1 (movie time against real time). Eight
+  intro runs in a row played to the end. Levels: 4195 of 4200 counted at 60 fps.
+- A screenshot takes up to 0.9 s at scale 3 and disturbs a movie: use RC_SHOT=999999 in movie tests.

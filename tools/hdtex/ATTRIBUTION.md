@@ -8,4 +8,7 @@ the game, and the finished pack stays on your PC. Two models enlarge the colour,
 | 4xTextureDAT2_otf | Philip Hofmann (Helaman) | CC BY 4.0 |
 | RealESRGAN_x4plus | Xintao Wang and others (Real-ESRGAN) | BSD 3-Clause |
 
+`tools/hdtex/movies.py` enlarges the movies with realesr-general-x4v3 (Xintao Wang and others, Real-ESRGAN, BSD
+3-Clause). The same rule holds: from your own copy, for your own use.
+
 Masks and the shapes of letters (alpha) are enlarged without a model.

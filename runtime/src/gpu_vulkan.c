@@ -28,6 +28,7 @@
 #include <string.h>
 #include "rt.h"
 #include "hdtex.h"
+#include "hdmovie.h"
 #include "kelvin.h"
 #include "shaders_spv.h"
 #include "nis.h"
@@ -1440,6 +1441,41 @@ static VkImageView get_cube(int i) {
     return im->view;
 }
 
+/* HD movie (hdmovie.c): the upscaled picture for the movie surface at addr, in that layout; NULL = show the game's own */
+static Img mv_img;
+static uint32_t mv_w, mv_h;
+static Img *hd_movie(VkCommandBuffer cb, uint32_t addr, VkImageLayout layout, const NvOverlay *o) {
+    static uint32_t held;   /* the picture mv_img holds */
+    uint32_t w, h, index;
+    const uint8_t *px = hdmovie_frame(addr, &w, &h, &index);
+    if (!px) return NULL;
+    if (!o) { static uint32_t said = ~0u; if (said != index >> 20) { said = index >> 20; LOG("[hdmovie] shown as a texture\n"); } }
+    if (mv_w != w || mv_h != h || !mv_img.img) {
+        if (mv_img.img) img_destroy_later(&mv_img);
+        memset(&mv_img, 0, sizeof mv_img);
+        mv_w = mv_h = 0;
+        if (!img_create(&mv_img, w, h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
+            return NULL;
+        mv_w = w; mv_h = h;
+        held = ~index;
+    }
+    if (held != index) {
+        Frame *f = &frames[fi];
+        VkDeviceSize off;
+        uint8_t *p = ring_alloc(&f->stage, (VkDeviceSize)w * h * 4, 16, &off);
+        if (!p) return NULL;
+        memcpy(p, px, (size_t)w * h * 4);
+        if (o) hdmovie_check(px, w, h, index, g_mem + o->addr, o->w, o->h, o->pitch);
+        barrier(cb, &mv_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy rg = {off, w, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+        vkCmdCopyBufferToImage(cb, f->stage.buf, mv_img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+        held = index;
+    }
+    barrier(cb, &mv_img, VK_IMAGE_ASPECT_COLOR_BIT, layout);
+    return &mv_img;
+}
+
 /* stage i -> image view (or 0); *rect = linear texture (unnormalized coordinates); *zmax > 0: depth texture */
 static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) {
     uint32_t fmtw = KREG(K_TEX_FORMAT(i));
@@ -1473,6 +1509,11 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
     }
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return 0;
     *tw = w; *th = h;
+    if (w == h && w >= 256) {   /* the menu's background movie */
+        Frame *fr = &frames[fi];
+        Img *mv = hd_movie(fr->up, addr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, NULL);
+        if (mv) { fr->up_used = 1; return mv->view; }
+    }
     if (f.kind == TF_DEPTH) {   /* shadow map: sample the host depth surface at this address */
         ZSurface *z = find_zs(addr);
         {
@@ -1815,7 +1856,7 @@ static DWORD WINAPI spec_thread(void *arg) {
             Sleep(20);
             continue;
         }
-        if (pipes[done].key.spec) {
+        if (pipes[done].key.spec || pipes[done].key.fx) {
             uint64_t t = sched_now_100ns();
             VkPipeline p = make_pipeline(&pipes[done].key);
             __atomic_store_n(&pipes[done].p, p, __ATOMIC_RELEASE);
@@ -1828,7 +1869,7 @@ static DWORD WINAPI spec_thread(void *arg) {
 }
 
 static VkPipeline get_pipeline(const PipeKey *k) {
-    int i;
+    int i, later = k->spec || k->fx;   /* built on the thread; until then the plain shader draws */
     static int last;   /* most draws repeat the last key */
     if (last < n_pipes && !memcmp(&pipes[last].key, k, sizeof *k)) i = last;
     else for (i = 0; i < n_pipes; i++) if (!memcmp(&pipes[i].key, k, sizeof *k)) break;
@@ -1837,15 +1878,15 @@ static VkPipeline get_pipeline(const PipeKey *k) {
         if (p) { last = i; return p; }
     } else if (n_pipes < 1024) {
         pipes[n_pipes].key = *k;
-        pipes[n_pipes].p = k->spec ? 0 : make_pipeline(k);
+        pipes[n_pipes].p = later ? 0 : make_pipeline(k);
         n_pipes++;
         __atomic_store_n(&spec_work, n_pipes, __ATOMIC_RELEASE);
-        if (!k->spec) return pipes[n_pipes - 1].p;
+        if (!later) return pipes[n_pipes - 1].p;
         if (!spec_started) { spec_started = 1; CreateThread(NULL, 8 << 20, spec_thread, NULL, 0, NULL); }
-    } else if (!k->spec) return 0;
-    if (!k->spec) return 0;
+    } else if (!later) return 0;
+    if (!later) return 0;
     PipeKey g = *k;   /* not compiled yet */
-    g.spec = 0;
+    if (g.fx) g.fx = 0; else g.spec = 0;
     return get_pipeline(&g);
 }
 
@@ -3829,49 +3870,54 @@ static void overlay_draw(VkCommandBuffer cb, Frame *f, Surface *s) {
     NvOverlay o;
     if (!s || !nv2a_overlay(&o)) return;
     if (o.w > 2048 || o.h > 2048 || o.pitch < o.w * 2) return;
-    if (ov_w != o.w || ov_h != o.h) {
-        if (ov_img.img) img_destroy_later(&ov_img);
-        memset(&ov_img, 0, sizeof ov_img);
-        if (!img_create(&ov_img, o.w, o.h, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
-            ov_w = ov_h = 0;
-            return;
+    Img *pic = hd_movie(cb, o.addr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &o);
+    uint32_t pw = pic ? mv_w : o.w, ph = pic ? mv_h : o.h;
+    if (!pic) {
+        if (ov_w != o.w || ov_h != o.h) {
+            if (ov_img.img) img_destroy_later(&ov_img);
+            memset(&ov_img, 0, sizeof ov_img);
+            if (!img_create(&ov_img, o.w, o.h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) {
+                ov_w = ov_h = 0;
+                return;
+            }
+            ov_w = o.w; ov_h = o.h;
         }
-        ov_w = o.w; ov_h = o.h;
-    }
-    VkDeviceSize off;
-    uint8_t *p = ring_alloc(&f->stage, (VkDeviceSize)o.w * o.h * 4, 16, &off);
-    if (!p) return;
-    for (uint32_t y = 0; y < o.h; y++) {   /* YUY2 (BT.601 video range): Y0 U Y1 V per pixel pair */
-        const uint8_t *q = g_mem + o.addr + (size_t)y * o.pitch;
-        uint8_t *d = p + (size_t)y * o.w * 4;
-        for (uint32_t x = 0; x < o.w; x += 2, q += 4) {
-            int u = q[1] - 128, v = q[3] - 128;
-            int rr = 409 * v, gg = -100 * u - 208 * v, bb = 516 * u;
-            for (int k = 0; k < 2 && x + k < o.w; k++) {
-                int c = 298 * ((k ? q[2] : q[0]) - 16) + 128;
-                int r = (c + rr) >> 8, g = (c + gg) >> 8, b = (c + bb) >> 8;
-                uint8_t *e = d + (x + k) * 4;
-                e[0] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
-                e[1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
-                e[2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
-                e[3] = 255;
+        VkDeviceSize off;
+        uint8_t *p = ring_alloc(&f->stage, (VkDeviceSize)o.w * o.h * 4, 16, &off);
+        if (!p) return;
+        for (uint32_t y = 0; y < o.h; y++) {   /* YUY2 (BT.601 video range): Y0 U Y1 V per pixel pair */
+            const uint8_t *q = g_mem + o.addr + (size_t)y * o.pitch;
+            uint8_t *d = p + (size_t)y * o.w * 4;
+            for (uint32_t x = 0; x < o.w; x += 2, q += 4) {
+                int u = q[1] - 128, v = q[3] - 128;
+                int rr = 409 * v, gg = -100 * u - 208 * v, bb = 516 * u;
+                for (int k = 0; k < 2 && x + k < o.w; k++) {
+                    int c = 298 * ((k ? q[2] : q[0]) - 16) + 128;
+                    int r = (c + rr) >> 8, g = (c + gg) >> 8, b = (c + bb) >> 8;
+                    uint8_t *e = d + (x + k) * 4;
+                    e[0] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
+                    e[1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+                    e[2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
+                    e[3] = 255;
+                }
             }
         }
+        barrier(cb, &ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy rg = {off, o.w, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {o.w, o.h, 1}};
+        vkCmdCopyBufferToImage(cb, f->stage.buf, ov_img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+        barrier(cb, &ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        pic = &ov_img;
     }
-    barrier(cb, &ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy rg = {off, o.w, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {o.w, o.h, 1}};
-    vkCmdCopyBufferToImage(cb, f->stage.buf, ov_img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
-    barrier(cb, &ov_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     uint32_t ow = o.ow ? o.ow : (uint32_t)s->w, oh = o.oh ? o.oh : (uint32_t)s->h;
     float sx = (float)s->hw / s->w, sy = (float)s->hh / s->h;
     int x0 = (int)(o.ox * sx), y0 = (int)(o.oy * sy), x1 = (int)((o.ox + ow) * sx), y1 = (int)((o.oy + oh) * sy);
     if (x1 > s->hw) x1 = s->hw;
     if (y1 > s->hh) y1 = s->hh;
-    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)o.w, (int)o.h, 1}},
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)pw, (int)ph, 1}},
                       {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x1, y1, 1}}};
-    vkCmdBlitImage(cb, ov_img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->color.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdBlitImage(cb, pic->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->color.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    1, &bl, VK_FILTER_LINEAR);
 }
 

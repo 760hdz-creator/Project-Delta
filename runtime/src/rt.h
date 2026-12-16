@@ -109,6 +109,7 @@ void nv2a_vblank(void);                              /* called at 60 Hz by kerne
 
 /* file system (fs.c) */
 void fs_register(KHandler *handlers);
+const char *fs_path_of(uint32_t handle);
 void kernel2_register(KHandler *handlers);   /* kernel2.c: exports beyond the Gauntlet set */
 void fs_close(Handle *h);
 

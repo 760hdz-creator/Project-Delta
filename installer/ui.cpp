@@ -1218,6 +1218,14 @@ std::string ReadSettingsFile()
     s.erase(std::remove(s.begin(), s.end(), '\r'), s.end());
     return s;
 }
+static bool HaveHdMovies(const std::wstring& dir)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((dir + L"\\*.gtm").c_str(), &fd);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    FindClose(f);
+    return true;
+}
 void ModsTab(ImVec2 a, ImVec2 b)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1256,7 +1264,7 @@ void ModsTab(ImVec2 a, ImVec2 b)
     ImGui::EndGroup();
     y += ch + S(14);
     // the HD pack card: a folder made with tools/hdtex/make_pack.py from the player's own copy of the game
-    const float ch2 = S(194);
+    const float ch2 = S(236);
     const bool hdOn = !hd.empty() && hd != core::Utf8(packDir);
     if (!g_hdBuf[0]) snprintf(g_hdBuf, sizeof g_hdBuf, "%s", hdOn ? hd.c_str() : core::Utf8(SettingsDir() + L"\\texturepacks\\hd").c_str());
     const bool haveHd = core::Exists(core::Wide(g_hdBuf) + L"\\index.txt");
@@ -1280,6 +1288,16 @@ void ModsTab(ImVec2 a, ImVec2 b)
     if (Switch("hdtoggle", haveHd ? "Use the HD textures" : "Use the HD textures (no pack in this folder)", &on2, fw - S(24))) {
         if (on2 && !haveHd) { on2 = false; Toast("No texture pack in this folder (index.txt is missing)"); }
         else SetIni("RC_HDTEX", on2 ? g_hdBuf : "");
+    }
+    ImGui::EndGroup();
+    // HD movies: .gtm files in the movies folder next to the game (tools/hdtex/movies.py)
+    const bool haveMov = HaveHdMovies(SettingsDir() + L"\\movies");
+    bool on3 = haveMov && Ini("RC_HDMOVIES") != "0";
+    ImGui::SetCursorScreenPos(V(x0 + S(12), y + S(188)));
+    ImGui::BeginGroup();
+    if (Switch("hdmovies", haveMov ? "Show the HD movies" : "Show the HD movies (none in the movies folder next to the game)", &on3, fw - S(24))) {
+        if (on3 && !haveMov) Toast("No HD movies (.gtm) in the movies folder next to the game");
+        else SetIni("RC_HDMOVIES", on3 ? "" : "0");
     }
     ImGui::EndGroup();
     y += ch2 + S(14);
