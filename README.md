@@ -132,10 +132,16 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Anti-aliasing | MSAA 2x, 4x or 8x; FXAA |
 | Field of view | Original, or 100 to 120 degrees; weapon zoom stays as it was |
 | Texture filtering | Off, 2x to 16x anisotropic |
-| Lighting | Original, or Enhanced: blaster bolts, sparks and explosions light what is around them, and bright parts glow. Ambient occlusion, specular highlights, bump mapping |
+| Lighting | Original. Enhanced: blaster bolts, sparks and explosions light what is around them, and bright parts glow. Ray traced: those lights cast real shadows, corners darken, and bright surfaces light the ones near them. Path traced: the same with more and longer light paths. Ray and path tracing need a card with Vulkan ray queries; others get Enhanced |
+| Materials | Original, or Enhanced: walls, armor and weapons get relief, and metal shines |
+| Smooth characters | Characters lit per pixel instead of per vertex |
+| Hero light | Off, Soft, Normal or Strong: a cool light on the edges of characters |
+| Ambient occlusion | Off or on |
 | Fog | Original, Light or Strong: haze in the distance and mist over the floor |
 | HDR | For HDR screens: paper white 100 to 300 nits, highlights Off, Medium or Strong. Not yet tried on a real HDR screen |
 | Controls | Invert up / down, invert left / right; second controller; button icons |
+
+![Kamino training hall: original lighting, and path traced lighting with enhanced materials](docs/images/cmp_lighting.jpg)
 
 The same settings are in `settings.ini` in the install folder, and most of them in the in-game pause menu.
 

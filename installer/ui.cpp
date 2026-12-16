@@ -238,8 +238,12 @@ void InitSettings()
          {{"16x anisotropic (default)", ""}, {"8x", "8"}, {"4x", "4"}, {"2x", "2"}, {"Off (bilinear)", "0"}}},
         {"RC_MSAA", "MSAA", "Smooths the edges of everything in 3D. Costs GPU time and memory, more at high resolutions.",
          {{"Off (default)", ""}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}}},
-        {"RC_FX", "Lighting", "Enhanced: blaster bolts, sparks and explosions light what is around them, and bright parts glow.",
-         {{"Original (default)", ""}, {"Enhanced", "1"}}},
+        {"RC_FX", "Lighting", "Enhanced: bolts and explosions light their surroundings. Ray traced: with real shadows and bounced light.",
+         {{"Original (default)", ""}, {"Enhanced", "1"}, {"Ray traced (card with ray tracing)", "2"}, {"Path traced (fast card with ray tracing)", "3"}}},
+        {"RC_PBR", "Materials", "Enhanced: walls, armour and weapons get relief, and metal shines.", {{"Original (default)", ""}, {"Enhanced", "1"}}},
+        {"RC_SMOOTH", "Smooth Characters", "Lights characters pixel by pixel instead of corner by corner.", {{"Off (default)", ""}, {"On", "1"}}},
+        {"RC_RIM", "Hero Light", "A cool light on the edges of characters, so that they stand out.",
+         {{"Off (default)", ""}, {"Soft", "50"}, {"Normal", "100"}, {"Strong", "160"}}},
         {"RC_FOG", "Fog", "Extra haze in the distance and mist over the floor, in the colours of the place.",
          {{"Original (default)", ""}, {"Light", "1"}, {"Strong", "2"}}},
         {"RC_BLUR", "Motion Blur", "Blurs what moves fast, as a film camera does.", {{"Off (default)", ""}, {"Light", "1"}, {"Strong", "2"}}},
@@ -471,7 +475,8 @@ void SettingCard(const ComboDef& d, float w)
     Text(dl, g_fDisplay, V(p.x + S(12), p.y + S(10)), kText, d.title, S(0.6f));
     const char* shown = d.c[sel].label;
     std::string tag = shown;
-    if (tag.size() > 22) tag = tag.substr(0, 20) + "..";
+    const float room = w - S(34) - TextW(g_fDisplay, d.title) - S(0.6f) * float(strlen(d.title));   // beside the title
+    while (tag.size() > 4 && TextW(g_fMonoSm, tag.c_str()) > room) tag = tag.substr(0, tag.size() - 3) + "..";
     const float tw = TextW(g_fMonoSm, tag.c_str());
     Text(dl, g_fMonoSm, V(p.x + w - S(12) - tw, p.y + S(13)), Accent(), tag.c_str());
     ImGui::SetCursorScreenPos(V(p.x + S(12), p.y + S(36)));

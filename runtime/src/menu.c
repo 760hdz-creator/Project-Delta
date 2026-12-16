@@ -161,7 +161,7 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FG, IT_REFLEX, IT_MSAA, IT_FXAA, IT_AO, IT_FX, IT_FOG, IT_BLUR, IT_ANISO,
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FG, IT_REFLEX, IT_MSAA, IT_FXAA, IT_AO, IT_FX, IT_PBR, IT_SMOOTH, IT_RIM, IT_FOG, IT_BLUR, IT_ANISO,
        IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HDR, IT_HDRWHITE, IT_HDRHL, IT_HD, IT_QUIT, IT_COUNT };
 /* rows that are only a list of values for one variable; the launcher (installer/ui.cpp) has the same lists */
 typedef struct { int it; const char *label, *key; int n, def; const char *name[16], *val[16]; } Choice;
@@ -174,7 +174,10 @@ static const Choice choices[] = {
     {IT_FG, "Frame generation", "RC_FG", 3, 0, {"Off", "AMD FSR 3", "NVIDIA DLSS"}, {"", "1", "4"}},
     {IT_REFLEX, "NVIDIA Reflex", "RC_REFLEX", 3, 0, {"Off", "On", "On + Boost"}, {"", "1", "2"}},
     {IT_MSAA, "MSAA", "RC_MSAA", 4, 0, {"Off", "2x", "4x", "8x"}, {"", "2", "4", "8"}},
-    {IT_FX, "Lighting", "RC_FX", 2, 0, {"Original", "Enhanced"}, {"", "1"}},
+    {IT_FX, "Lighting", "RC_FX", 4, 0, {"Original", "Enhanced", "Ray traced", "Path traced"}, {"", "1", "2", "3"}},
+    {IT_PBR, "Materials", "RC_PBR", 2, 0, {"Original", "Enhanced"}, {"", "1"}},
+    {IT_SMOOTH, "Smooth characters", "RC_SMOOTH", 2, 0, {"Off", "On"}, {"", "1"}},
+    {IT_RIM, "Hero light", "RC_RIM", 4, 0, {"Off", "Soft", "Normal", "Strong"}, {"", "50", "100", "160"}},
     {IT_FOG, "Fog", "RC_FOG", 3, 0, {"Original", "Light", "Strong"}, {"", "1", "2"}},
     {IT_BLUR, "Motion blur", "RC_BLUR", 3, 0, {"Off", "Light", "Strong"}, {"", "1", "2"}},
     {IT_SHARPEN, "Sharpening", "RC_SHARPEN", 4, 0, {"Off", "Low", "Medium", "High"}, {"", "30", "60", "100"}},
@@ -200,6 +203,7 @@ extern int gpu_can(int what);   /* gpu_vulkan.c */
 static int choice_works(const Choice *c, int i) {
     int v = atoi(c->val[i]);
     if (c->it == IT_UPSCALE) return v >= 11 ? gpu_can(1) : v >= 4 && v <= 7 ? gpu_can(0) : 1;
+    if (c->it == IT_FX) return v >= 2 ? gpu_can(6) : 1;
     if (c->it == IT_FG) return v == 4 ? gpu_can(4) : v == 1 ? gpu_can(0) : 1;
     return 1;
 }

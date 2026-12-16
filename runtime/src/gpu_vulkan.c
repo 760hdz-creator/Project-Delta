@@ -1645,7 +1645,7 @@ static VkSampler get_sampler(int i, int rect) {
 /* ================================================================ pipelines */
 
 typedef struct {
-    uint32_t blend_en, sf, df, eq, cmask, topo, has_z, zclamp, spec, samples;   /* spec: index + 1 in fspecs, 0 = the interpreter */
+    uint32_t blend_en, sf, df, eq, cmask, topo, has_z, zclamp, spec, samples, fx;   /* spec: index + 1 in fspecs, 0 = the interpreter; fx: nv2a.frag FX */
 } PipeKey;
 typedef struct { PipeKey key; VkPipeline p; } PipeEntry;
 static PipeEntry pipes[1024]; static int n_pipes;
@@ -1712,14 +1712,19 @@ static VkPipeline make_pipeline(const PipeKey *k) {
     VkPipelineShaderStageCreateInfo st[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_VERTEX_BIT, vs_mod, "main"},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs_mod, "main"}};
-    uint32_t sdata[25];
-    VkSpecializationMapEntry sme[25];
-    VkSpecializationInfo si = {25, sme, sizeof sdata, sdata};
+    uint32_t sdata[26] = {0};
+    VkSpecializationMapEntry sme[26];
+    VkSpecializationInfo si = {25, sme, sizeof sdata, sdata}, sv = {1, &sme[25], sizeof sdata, sdata};
+    for (uint32_t i = 0; i < 26; i++) sme[i] = (VkSpecializationMapEntry){i < 9 ? i : i + 1, i * 4, 4};
     if (k->spec) {
         sdata[0] = 1;
         memcpy(sdata + 1, fspecs[k->spec - 1].w, sizeof fspecs[0].w);
-        for (uint32_t i = 0; i < 25; i++) sme[i] = (VkSpecializationMapEntry){i < 9 ? i : i + 1, i * 4, 4};
         st[1].pSpecializationInfo = &si;
+    }
+    if (k->fx) {
+        sdata[25] = k->fx;
+        if (k->spec) si.mapEntryCount = 26; else st[1].pSpecializationInfo = &sv;
+        st[0].pSpecializationInfo = &sv;
     }
     VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -1886,6 +1891,7 @@ typedef struct {
     float fogpl[4];              /* fixed function: fog plane (SET_FOG_PLANE 0x9D0), eye space */
     uint32_t fogm[4];            /* fixed function: x = fog gen mode (0 specular alpha, 1 radial, 2 planar, 3 abs planar,
                                   * 6 fog coordinate) */
+    float fxk[4];                /* nv2a.frag FX: direction to the key light, strength of the hero light */
     float lamb[4], lemi[4];      /* from here to prog only for lit draws: the others upload DRAW_UNLIT bytes */
     float lgt[32][4];            /* per light: ambient; diffuse, range; direction or position; attenuation */
     float lspot[16][4];          /* per light: spot falloff L, M, N; spot direction xyz, w */
@@ -2347,6 +2353,7 @@ static volatile int g_fx_lit, g_fx_fog;   /* RC_FX, RC_FOG, read with g_set_gen 
 static int g_fx_rt;                       /* RC_FX: 2 ray traced, 3 path traced, 0 neither (or the card cannot) */
 static float fx_fogc[3];                  /* the game's own fog colour in the last fogged draw */
 static VkPipeline fx_pipe_light, fx_pipe_keep;
+static int g_mat, g_smooth; static float g_rim;   /* RC_PBR materials, RC_SMOOTH smooth characters, RC_RIM hero light in percent */
 static void fx_settings(void) {
     static int gen = -1;
     if (gen == g_set_gen) return;
@@ -2356,6 +2363,9 @@ static void fx_settings(void) {
     g_fx_rt = a && has_rt && (*a == '2' || *a == '3') ? *a - '0' : 0;
     g_fx_fog = b ? atoi(b) : 0;
     if (g_fx_fog < 0 || g_fx_fog > 2) g_fx_fog = 0;
+    const char *e = getenv("RC_PBR"); g_mat = e && *e == '1';
+    e = getenv("RC_SMOOTH"); g_smooth = e && *e == '1';
+    e = getenv("RC_RIM"); g_rim = e ? (float)atof(e) / 100 : 0;
     const char *bl = getenv("RC_BLUR");
     g_blur = bl ? atoi(bl) : 0;
     if (g_blur < 0 || g_blur > 2) g_blur = 0;
@@ -2367,6 +2377,28 @@ static void fx_settings(void) {
     while (n > 1 && !(can & (VkSampleCountFlags)n)) n >>= 1;
     if (n != g_msaa) ms_failed = 0;
     g_msaa = n;
+}
+/* Which of nv2a.frag's FX bits a draw of the scene gets, and the light its materials are seen by: the game's sun, or from above. */
+static int fx_kz_on;       /* the depth from before the game cleared it for the weapon is kept */
+static int fx_hand;        /* it cleared it: what follows is the weapon */
+static int fx_scene_sky;   /* between the two flat quads the sky is drawn with */
+static uint32_t fx_kind(int lit, float k[4]) {
+    static float sun[3], up[3] = {0, 1, 0}; static uint32_t sun_at;
+    k[3] = g_rim;
+    if (!lit && g_vl.slot[10] != 255) {   /* the level itself: its z axis is up */
+        float z[3] = {kf(K_MODELVIEW + 8), kf(K_MODELVIEW + 24), kf(K_MODELVIEW + 40)}, l = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+        if (l > 1e-6f) for (int i = 0; i < 3; i++) up[i] = z[i] / l;
+    }
+    uint32_t mask = lit ? g_kreg[0x3BC >> 2] & 0xFFFF : 0;
+    for (uint32_t i = 0; i < 8; i++)
+        if ((mask >> (i * 2) & 3) == 1) { for (uint32_t j = 0; j < 3; j++) sun[j] = kf(0x1034 + i * 0x80 + j * 4); sun_at = frame_no; break; }
+    const float a[3] = {up[0] * 0.8f - 0.35f, up[1] * 0.8f, up[2] * 0.8f - 0.45f}, *s = sun_at && frame_no - sun_at < 120 ? sun : a;
+    float l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+    for (int i = 0; i < 3; i++) k[i] = l > 1e-6f ? s[i] / l : up[i];
+    if (g_vl.slot[2] == 255 || fx_scene_sky || ((KREG(K_BLEND_EN) & 1) && !(KREG(K_ALPHA_TEST_EN) & 1))) return 0;
+    int body = lit && !(g_kreg[0x298 >> 2] & 0x3F) && mask;
+    uint32_t b = (uint32_t)(g_mat ? 2 : 0) | (uint32_t)(body && g_smooth ? 1 : 0) | (uint32_t)(body && g_rim > 0 && !fx_hand ? 4 : 0);
+    return b ? b | (body ? 8 : 0) : 0;
 }
 static FxView fx_views[4];
 static int fx_nviews, fx_done, fx_failed;
@@ -2642,7 +2674,7 @@ static int fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDes
  * the weapon only. Before each such clear what it holds goes into fx_kz; the passes read the last picture of the two:
  * the current depth where something was drawn since, the kept one elsewhere. */
 static Img fx_kz[2];
-static int fx_kz_wh[2][2], fx_kz_at, fx_kz_on;
+static int fx_kz_wh[2][2], fx_kz_at;
 static int fx_merge_depth(void) {
     Frame *f = &frames[fi];
     int w = HP(fx_rt->aw), h = HP(fx_rt->ah), to = fx_kz_on ? !fx_kz_at : 0;
@@ -2677,6 +2709,7 @@ static int fx_merge_depth(void) {
 }
 static void fx_before_clear(uint32_t flags) {
     if (!(flags & 1) || fx_done || fx_failed || !fx_rt || fx_rt != cur_rt || fx_zs != cur_zs || !fx_zs || !fx_zs->dview) return;
+    fx_hand = 1;
     if (!g_ao && !g_fx_lit && !g_fx_fog && !g_motion) return;
     fx_merge_depth();
 }
@@ -2880,7 +2913,7 @@ static FxView *fx_view(void) {
 /* called for each draw with its targets selected */
 static void fx_watch(const float (*v)[4], uint32_t nv, uint32_t ni) {
     fx_settings();
-    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog && !g_motion && g_msaa < 2) || fx_done) return;
+    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog && !g_motion && g_msaa < 2 && !g_mat && !g_smooth && g_rim <= 0) || fx_done) return;
     if (fx_rt && fx_rt != cur_rt) {   /* the scene is read into another surface: it is finished */
         for (int i = 0; i < 4; i++) {
             if (!(KREG(K_TEX_CONTROL0(i)) >> 30 & 1)) continue;
@@ -2897,7 +2930,7 @@ static void fx_watch(const float (*v)[4], uint32_t nv, uint32_t ni) {
     for (int j = 0; j < 3; j++) { rr += r[3][j] * r[3][j]; dz += r[2][j] * r[3][j]; dx += r[0][j] * r[3][j]; dy += r[1][j] * r[3][j]; }
     if (rr < 1e-12) {   /* flat: the HUD, or a fade. The sky's quads blend 0 / 1: they only write depth */
         int b = KREG(K_BLEND_EN) & 1;
-        if (g_fx_rt && fx_rt == cur_rt) rt_flat();
+        if (fx_rt == cur_rt) rt_flat();
         if (fx_rt == cur_rt && b && (KREG(K_COLOR_MASK) & 0x010101) && !((KREG(K_BLEND_SFACTOR) & 0xFFFF) == 0 && (KREG(K_BLEND_DFACTOR) & 0xFFFF) == 1)) fx_apply();
         return;
     }
@@ -3126,6 +3159,8 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         u->fogm[0] = KREG(K_FOG_GEN_MODE);   /* fixed function: where the fog distance comes from (nv2a.vert) */
         for (int k = 0; k < 4; k++) u->fogpl[k] = kf(0x9D0 + k * 4);
     }
+    uint32_t fx = 0;
+    if ((g_mat || g_smooth || g_rim > 0) && !vprog && topo == KTOPO_TRIS && !fx_done && fx_rt == cur_rt && (KREG(K_DEPTH_MASK) & 1)) fx = fx_kind(lit, u->fxk);
     { uint32_t fc = KREG(K_FOG_COLOR); u->fogc[0] = (fc & 0xFF) / 255.f; u->fogc[1] = ((fc >> 8) & 0xFF) / 255.f; u->fogc[2] = ((fc >> 16) & 0xFF) / 255.f; u->fogc[3] = 1; }
     u->alpha[0] = (float)(KREG(K_ALPHA_REF) & 0xFF);
     u->alpha[1] = (float)((KREG(K_ALPHA_FUNC) - 0x200) & 7);
@@ -3339,6 +3374,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     int has_z = cur_zs != NULL;
     PipeKey k = {KREG(K_BLEND_EN) & 1, KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), KREG(K_BLEND_EQUATION),
                  KREG(K_COLOR_MASK), (uint32_t)topo, (uint32_t)has_z, depth_clamp(), 0, (uint32_t)r_ms};
+    k.fx = fx;
     if (!u->mode[3]) k.spec = fspec_index(u->comb, u->tmode, u->alpha[2] > 0 ? 1 + (uint32_t)u->alpha[1] : 0);
     if (g_cap_dbg) k.blend_en = 0;   /* draw ids: the last draw wins */
     if (!k.blend_en) k.sf = k.df = k.eq = 0;
@@ -4307,7 +4343,7 @@ static void flip_impl(uint32_t addr) {
     fxl_reset();
     rt_reset();
     fx_rt = NULL; fx_zs = NULL;
-    fx_nviews = fx_done = fx_kz_on = 0;
+    fx_nviews = fx_done = fx_kz_on = fx_hand = 0;
     ms_rt = NULL; ms_zs = NULL;
     submit_and_present(s);
     fg_scene_ok = fg_taken = 0;

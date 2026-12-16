@@ -34,6 +34,7 @@ layout(std140, set = 0, binding = 0) uniform Draw {
     vec4 pparm[2];         // fixed function: point attenuation (SET_POINT_PARAMS); vertex program: [1].x = 1 size from oPts; 0 when off
     vec4 fogpl;            // fixed function: fog plane (eye space)
     uvec4 fogm;            // fixed function: x = fog gen mode (0 specular alpha, 1 radial, 2 planar, 3 abs planar, 6 fog coord)
+    vec4 fxk;              // FX: direction to the key light (eye space), strength of the hero light
     // only uploaded for lit draws
     vec4 lamb;             // scene ambient (times material), material alpha
     vec4 lemi;             // material emission
@@ -51,6 +52,10 @@ layout(location = 3) out vec4 o_t1;
 layout(location = 4) out vec4 o_t2;
 layout(location = 5) out vec4 o_t3;
 layout(location = 6) out float o_fog;
+layout(constant_id = 26) const uint FX = 0u;   // nv2a.frag
+layout(location = 7) out vec3 o_n;             // eye-space normal and position, only with FX
+layout(location = 8) out vec3 o_e;
+invariant gl_Position;                         // passes over the same surface use other pipelines: equal depth
 
 // the first 16 are the constants, then the vertices: D.vpo.w float4 each, in the order of D.vmap
 vec4 V(int i) {
@@ -281,6 +286,12 @@ void main() {
             o_fog = fg == 1u ? length(e) : fg == 3u ? abs(pd) : pd;
         } else if (fg == 0u) o_fog = V(4).a;
         else o_fog = V(5).x;
+    }
+    if (FX != 0u) {
+        vec4 p = V(0), n = vec4(V(2).xyz, 0.0), e = vec4(dot(D.mv[0], p), dot(D.mv[1], p), dot(D.mv[2], p), dot(D.mv[3], p));
+        o_e = e.xyz / (e.w != 0.0 ? e.w : 1.0);
+        o_n = vec3(dot(D.imv[0], n), dot(D.imv[1], n), dot(D.imv[2], n));
+        o_n /= max(length(o_n), 1e-9);
     }
     if (D.fogp.z != 0.0) {   // NV2A fog function (xemu's formulas), result clamped by the rasterizer
         float d = D.fogp.w != 0.0 ? abs(o_fog) : o_fog, f;

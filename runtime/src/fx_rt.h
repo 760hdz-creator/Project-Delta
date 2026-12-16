@@ -16,7 +16,7 @@ typedef struct {
     uint32_t slots, tex, flags, aref;
 } RtDraw;
 static RtDraw rt_d[RT_MAX];
-static int rt_n, rt_sky, rt_dropped;
+static int rt_n, rt_dropped;
 static VkDescriptorImageInfo rt_tex[RT_TEX]; static int rt_ntex;
 typedef struct { uint32_t vbase, ibase, stride, slots, tex, flags, aref, pad; } RtRec;
 typedef struct { float proj[4], zp[4], size[4], ao[4], gi[4], misc[4], lp[FXL_MAX][4], lc[FXL_MAX][4]; } RtUBO;
@@ -117,11 +117,11 @@ static int rt_init(void) {
     LOG("[rt] ray tracing ready\n");
     return 1;
 }
-static void rt_reset(void) { rt_n = rt_ntex = rt_sky = rt_dropped = 0; }
+static void rt_reset(void) { rt_n = rt_ntex = fx_scene_sky = rt_dropped = 0; }
 
 /* a full-screen quad that only resets the depth (as a hole in the world): the sky is drawn between two of them */
 static void rt_flat(void) {
-    if ((KREG(K_DEPTH_MASK) & 1) && KREG(K_DEPTH_FUNC) == 0x207) rt_sky = !rt_sky;
+    if ((KREG(K_DEPTH_MASK) & 1) && KREG(K_DEPTH_FUNC) == 0x207) fx_scene_sky = !fx_scene_sky;
 }
 static uint32_t rt_texture(const VkDescriptorImageInfo *ii, int tmode) {   /* its place in the list, RT_TEX = none */
     if (tmode != 1) return RT_TEX;
@@ -133,7 +133,7 @@ static uint32_t rt_texture(const VkDescriptorImageInfo *ii, int tmode) {   /* it
 }
 /* a draw of the scene that writes colour and depth, as it is recorded (with mo_note) */
 static void rt_add(const float (*v)[4], int vprog, uint32_t nv, uint32_t ni, VkDeviceSize voff, VkDeviceSize ioff, const VkDescriptorImageInfo *ii, const uint32_t *tmode, int lit) {
-    if (rt_sky || fx_kz_on || g_vl.slot[0] == 255 || ni < 3) return;
+    if (fx_scene_sky || fx_kz_on || g_vl.slot[0] == 255 || ni < 3) return;
     int cut = (KREG(K_ALPHA_TEST_EN) & 1) != 0, blend = KREG(K_BLEND_EN) & 1;
     if (blend && !cut) return;
     if (rt_n == RT_MAX) { rt_dropped++; return; }

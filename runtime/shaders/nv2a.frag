@@ -21,8 +21,26 @@ layout(std140, set = 0, binding = 0) uniform Draw {
     vec4 fogp;             // fog params 0, 1; function (0 off, 1 linear, 2 exp, 3 exp2); abs
     vec4 bump[4];          // per stage: bump environment matrix registers m00 m01 m11 m10
     vec4 bumpl[4];         // per stage: luminance scale, offset; du/dv encoding of the previous stage (1 5-bit, 2 8-bit); rect
-    // vertex-stage data follows (see nv2a.vert)
+    uvec4 vmap;            // from here on as nv2a.vert, for FX
+    vec4 mv[4];
+    vec4 imv[4];
+    uvec4 tgen;
+    uvec4 lctl;
+    vec4 tplane[16];
+    vec4 pparm[2];
+    vec4 fogpl;
+    uvec4 fogm;
+    vec4 fxk;              // direction to the key light (eye space), strength of the hero light
+    vec4 lamb;             // only for lit draws
+    vec4 lemi;
+    vec4 lgt[32];
+    vec4 lspot[16];
 } D;
+
+// Smooth characters, materials and hero light (gpu_vulkan.c fx_kind): bits 1 the game's lights per pixel instead of per vertex,
+// 2 relief and gloss from the texture, 4 a cool light on the edges, 8 lit by the game's lights alone (characters and things,
+// not the level). 0: as the Xbox.
+layout(constant_id = 26) const uint FX = 0u;
 
 // One combiner setup baked into a pipeline (gpu_vulkan.c fspec): the driver folds the interpreter below into straight
 // code, which is what makes it cheap on phone GPUs. SPEC = 0: everything is read from the draw's uniforms.
@@ -56,6 +74,8 @@ layout(location = 3) in vec4 i_t1;
 layout(location = 4) in vec4 i_t2;
 layout(location = 5) in vec4 i_t3;
 layout(location = 6) in float i_fog;
+layout(location = 7) in vec3 i_n;
+layout(location = 8) in vec3 i_e;
 
 layout(location = 0) out vec4 o_color;
 
@@ -194,6 +214,87 @@ void stage(int st, uint ctl, uint ci, uint co, uint ai, uint ao) {
         if ((co & 0x40000u) != 0u && cd_dst != 0u) REG[cd_dst].a = ccd.b;   // CD blue to alpha
 }
 
+vec3 fx_add = vec3(0.0);     // added to the pixel
+float fx_mul = 1.0;          // and what it is multiplied by first
+vec3 fx_sheen = vec3(0.0);   // x: part of the pixel's own brightness that shines back
+
+float fx_luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+// the colour of the texture says what it is: grey and bright parts (armour, metal, panels) shine, coloured ones (rock, cloth) hardly
+float fx_gloss(vec3 c) {
+    float hi = max(c.r, max(c.g, c.b)), lo = min(c.r, min(c.g, c.b)), g = 1.0 - clamp((hi - lo) / (hi + 0.02) * 1.8, 0.0, 1.0);
+    return g * g * smoothstep(0.02, 0.55, hi);
+}
+// the normal leaned by the texture: its bright parts are taken as higher
+vec3 fx_relief(vec3 n, vec4 t0) {
+    vec2 uv = i_t0.xy / (i_t0.w != 0.0 ? i_t0.w : 1.0), dx = dFdx(uv), dy = dFdy(uv), ts = vec2(textureSize(tex0, 0));
+    vec3 px = dFdx(i_e), py = dFdy(i_e);
+    float s = max(1.0, 1.0 / max(max(length(dx * ts), length(dy * ts)), 1e-4));   // at least a texel apart
+    if (s > 64.0) return n;
+    float h = fx_luma(t0.rgb), hx = fx_luma(texture(tex0, uv + dx * s).rgb) - h, hy = fx_luma(texture(tex0, uv + dy * s).rgb) - h;
+    vec3 r1 = cross(py, n), r2 = cross(n, px);
+    float det = dot(px, r1);
+    if (abs(det) < 1e-9) return n;
+    vec3 g = (hx * r1 + hy * r2) * (sign(det) / (abs(det) * s)) * 1.6;            // 1.6 units from black to white
+    float l = length(g);
+    return normalize(n - g * (0.55 / (0.55 + l)));
+}
+// replaces the light of the vertices, d0
+vec4 fx_shade(vec4 t0, uint m0, vec4 d0) {
+    vec3 n = normalize(i_n), v = -normalize(i_e), nb = n;
+    if (dot(i_n, i_n) < 0.25) return d0;
+    bool tex = (FX & 2u) != 0u && m0 == 1u;
+    float gl = 0.0, pw = 24.0;
+    if (tex) { nb = fx_relief(n, t0); gl = fx_gloss(t0.rgb); pw = 12.0 + 44.0 * gl; }
+    float nv = clamp(dot(nb, v), 0.0, 1.0), fr = 1.0 - nv;
+    if ((FX & 8u) != 0u && (FX & 3u) != 0u) {
+        vec3 c = D.lamb.rgb, spec = vec3(0.0);
+        for (int i = 0; i < 8; i++) {
+            uint t = (D.lctl.z >> uint(i * 2)) & 3u;
+            if (t == 0u) continue;
+            vec3 l = D.lgt[i * 4 + 2].xyz;
+            float att = 1.0;
+            if (t != 1u) {
+                l -= i_e;
+                float r = length(l);
+                if (r > D.lgt[i * 4 + 1].w) continue;
+                vec3 k = D.lgt[i * 4 + 3].xyz;
+                float q = k.x + k.y * r + k.z * r * r;
+                att = q > 0.0 ? 1.0 / q : 1.0;
+                if (t == 3u) {
+                    vec4 sd = D.lspot[i * 2 + 1];
+                    vec3 fo = D.lspot[i * 2].xyz;
+                    float sp = dot(sd.xyz, r > 0.0 ? l / r : l) + sd.w;
+                    if (sp <= 0.0) att = 0.0;
+                    else if (sp < 1.0) {
+                        float f = 0.0, den = fo.y * sp + fo.z;
+                        if (sp > -fo.x) f = den == 0.0 ? 1.0 : den > 0.0 ? clamp((sp + fo.x) / den, 0.0, 1.0) : 0.0;
+                        att *= f;
+                    }
+                }
+            }
+            l = dot(l, l) > 0.0 ? normalize(l) : vec3(0.0);
+            vec3 dif = D.lgt[i * 4 + 1].rgb * min(att, 4.0);
+            float nl = max(dot(nb, l), 0.0);
+            c += D.lgt[i * 4].rgb * att + dif * nl;
+            spec += dif * (nl > 0.0 ? pow(clamp(dot(nb, normalize(l + v)), 0.0, 1.0), pw) : 0.0);
+        }
+        d0 = vec4(clamp(c, 0.0, 1.0), d0.a);
+        fx_add += spec * gl * 0.7;
+        // their shape: a little darker where they face away from the upper left in front
+        if ((FX & 1u) != 0u) fx_mul = 0.84 + 0.30 * clamp(dot(nb, normalize(vec3(-0.45, 0.7, -0.55))) * 0.5 + 0.5, 0.0, 1.0);
+        fx_sheen.x = gl * fr * fr * fr * 0.5;
+    } else if (tex) {
+        // the level: its light is baked in. The relief is seen by the key light, the shine is a part of the baked light
+        fx_mul = clamp(1.0 + 0.8 * (dot(nb, D.fxk.xyz) - dot(n, D.fxk.xyz)), 0.55, 1.5);
+        fx_sheen.x = gl * (pow(clamp(dot(nb, normalize(D.fxk.xyz + v)), 0.0, 1.0), pw) * 0.7 + fr * fr * fr * 0.45);
+    }
+    if ((FX & 4u) != 0u) {
+        float no = dot(n, v), fe = (1.0 - clamp(no, 0.0, 1.0)) * smoothstep(-0.02, 0.22, no);   // none where the normal has turned away: it speckles
+        fx_add += vec3(0.30, 0.42, 0.75) * (D.fxk.w * 1.5 * fe * fe * fe * clamp(dot(n, normalize(vec3(0.55, 0.6, 0.35))) * 0.6 + 0.4, 0.0, 1.0));
+    }
+    return d0;
+}
+
 void main() {
     bool sp = SPEC != 0u;
     vec4 t0 = stage_tex(0, sp ? S_TM0 : D.tmode.x, i_t0), t1 = bump_tex(1, sp ? S_TM1 : D.tmode.y, i_t1, t0);
@@ -205,7 +306,9 @@ void main() {
     vec4 t3 = bump_tex(3, m3, tc3, t2);
     uint ctl = sp ? S_CTL : D.comb[0].x;
     REG[0] = vec4(0.0); REG[1] = D.cfac[0]; REG[2] = D.cfac[8]; REG[3] = vec4(D.fogc.rgb, D.fogp.z != 0.0 ? i_fog : 1.0);   // fog disabled: factor 1 (no fog)
-    REG[4] = i_d0; REG[5] = i_d1; REG[6] = vec4(0.0); REG[7] = vec4(0.0);
+    vec4 d0 = i_d0;
+    if (FX != 0u) d0 = fx_shade(t0, sp ? S_TM0 : D.tmode.x, d0);
+    REG[4] = d0; REG[5] = i_d1; REG[6] = vec4(0.0); REG[7] = vec4(0.0);
     REG[8] = t0; REG[9] = t1; REG[10] = t2; REG[11] = t3;
     REG[12] = vec4(0.0, 0.0, 0.0, t0.a); REG[13] = vec4(0.0); REG[14] = vec4(0.0); REG[15] = vec4(0.0);
     int count = int(min(ctl & 0xFFu, 8u));
@@ -234,6 +337,10 @@ void main() {
         if (!p) discard;
     }
     o.a *= D.alpha.w;
+    if (FX != 0u) {
+        float fogf = D.fogp.z != 0.0 ? clamp(i_fog, 0.0, 1.0) : 1.0;
+        o.rgb = clamp(o.rgb * mix(1.0, fx_mul, fogf) + (o.rgb * fx_sheen.x + fx_add * (o.a > 0.0 ? 1.0 : 0.0)) * fogf, 0.0, 1.0);
+    }
     if (sp) { o_color = o; return; }
     if ((D.mode.w & 255u) == 10u)                                       // RC_DBGCOLOR=10: draw index (gpu_vulkan.c)
         o = vec4(float((D.mode.w >> 8) & 255u) / 255.0, float((D.mode.w >> 16) & 255u) / 255.0, 0.5, 1.0);

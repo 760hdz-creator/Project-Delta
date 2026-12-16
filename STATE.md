@@ -390,3 +390,17 @@ files in game/Movies, not Bink).
     09600 too (seen only with DLSS running; the image handle was not matched).
   - Tested: GEO_01A and PRO, live switching, the in-game menu, the packaged kit builds. NOT seen: a frame made by NVIDIA's
     frame generation (only in the active window; test windows are not), HDR with upscaling, split screen, other maps.
+- Batch 4 DONE (2026-12-16): RC_FX=2 ray traced, 3 path traced; RC_PBR materials, RC_SMOOTH smooth characters, RC_RIM hero light.
+  - fx_rt.h: the rays' scene is built from the ring buffers each frame (one geometry per draw, the draw's matrix as its
+    transform), about 1 ms; rays and smoothing about 2 to 4 ms at 1440 lines. rt.comp casts, rtdn.comp smooths. No external
+    denoiser. fx_vp.h runs vertex programs on the CPU for four points to get the place of those draws.
+  - Left out of the rays: the weapon (own lens), the sky (drawn between two flat quads with depth function ALWAYS), all that
+    is off screen. The game's own projected shadows stay; the rays add no sun shadow, it would be there twice.
+  - Check after any change there: RC_RTLOG=1 (camera rays against the depth buffer, 99 to 100 % within 1 %), RC_FXDEBUG=11
+    shows it, 3 the light, 12 the openness. RC_NORT=1 = a card without ray queries. RC_RTGI, RC_RTAO in percent.
+  - Materials, smooth characters and hero light are in the game's own shader (nv2a.frag FX, a specialization constant; 0 =
+    compiled as before) with the real normals and the game's lights. fx_kind() decides per draw.
+  - No water reflections: only two multiplayer arenas (Detention, Hanging Garden) have water surfaces.
+  - The white picture on PRO around frame 4560 is the game's own fade between cockpit and hangar.
+  - Tested: GEO_01A and PRO, validation, all settings on together, with FSR 3 and a turning camera. Not tested: other maps,
+    split screen, cards other than this one.
