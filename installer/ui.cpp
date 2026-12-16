@@ -231,6 +231,8 @@ void InitSettings()
           {"6x  2880 lines", "6"}, {"8x  3840 lines", "8"}}},
         {"RC_ANISO", "Texture Filtering", "Anisotropic filtering keeps floors and walls sharp at an angle.",
          {{"16x anisotropic (default)", ""}, {"8x", "8"}, {"4x", "4"}, {"2x", "2"}, {"Off (bilinear)", "0"}}},
+        {"RC_MSAA", "MSAA", "Smooths the edges of everything in 3D. Costs GPU time and memory, more at high resolutions.",
+         {{"Off (default)", ""}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}}},
         {"RC_FX", "Lighting", "Enhanced: blaster bolts, sparks and explosions light what is around them, and bright parts glow.",
          {{"Original (default)", ""}, {"Enhanced", "1"}}},
         {"RC_FOG", "Fog", "Extra haze in the distance and mist over the floor, in the colours of the place.",

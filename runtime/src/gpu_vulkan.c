@@ -344,11 +344,11 @@ static void img_free(Alloc a) {
 
 typedef struct { VkImage img; VkImageView view; Alloc mem; VkImageLayout layout; } Img;
 
-static int img_create(Img *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage,
-                      VkImageAspectFlags aspect) {
+static int img_create_n(Img *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage,
+                        VkImageAspectFlags aspect, int samples) {
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = fmt; ci.extent = (VkExtent3D){w, h, 1};
-    ci.mipLevels = levels; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.mipLevels = levels; ci.arrayLayers = 1; ci.samples = (VkSampleCountFlagBits)samples; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = usage; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VKC(vkCreateImage(dev, &ci, 0, &im->img));
     VkMemoryRequirements mr;
@@ -360,6 +360,10 @@ static int img_create(Img *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat
     VKC(vkCreateImageView(dev, &vi, 0, &im->view));
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return 1;
+}
+
+static int img_create(Img *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlags aspect) {
+    return img_create_n(im, w, h, levels, fmt, usage, aspect, 1);
 }
 
 /* deferred destruction: the frame slot that used it may still be in flight */
@@ -554,12 +558,39 @@ static DynState dst;
 static VkPipeline dst_pipe;
 static int dst_ok;
 
+/* MSAA (RC_MSAA=2, 4, 8). The 3D scene is drawn into multisampled images; whenever that stops, the result is resolved
+ * into the surface's own images, so everything that reads a surface (textures, effects, the picture on screen) finds it
+ * there as without MSAA. The scene ends where its effects run (fx_watch, fx_apply): the HUD after it is drawn straight
+ * into the surface. Shadow maps and the game's small glow buffers are never multisampled. */
+static int g_msaa = 1, ms_failed;     /* samples asked for, limited to what the card can do */
+static Img ms_color, ms_depth;
+static int ms_w, ms_h, ms_n;          /* size and samples of the two */
+static Surface *ms_rt; static ZSurface *ms_zs;   /* whose content they hold in this frame, NULL: nobody's */
+static int r_ms;                      /* samples of the active rendering */
+static Surface *fx_rt;
+static int fx_done;
+static int ms_start(void);
+static int ms_wanted(void) {
+    return g_msaa > 1 && !ms_failed && !fx_done && cur_zs && cur_rt->w >= 320 && cur_rt->h >= 200 && (!fx_rt || fx_rt == cur_rt) ? g_msaa : 1;
+}
+
 static void begin_rendering(void) {
-    if (rendering && r_rt == cur_rt && r_zs == cur_zs && r_hw == cur_rt->hw && r_hh == cur_rt->hh) {
+    int ms = ms_wanted();
+    if (rendering && r_ms == ms && r_rt == cur_rt && r_zs == cur_zs && r_hw == cur_rt->hw && r_hh == cur_rt->hh) {
         if (r_cx != clip_x || r_cy != clip_y) set_clip_scissor();
         return;
     }
     end_rendering();
+    if (ms > 1 && !ms_start()) { ms_failed = 1; ms = 1; LOG("[gpu] MSAA failed: off\n"); }
+    r_ms = ms;
+    if (ms == 1) {   /* drawn to without them: they are out of date */
+        if (ms_rt == cur_rt) ms_rt = NULL;
+        if (ms_zs == cur_zs) ms_zs = NULL;
+    }
+    static int pl = -1;   /* RC_DRAWLOG also lists the passes */
+    if (pl < 0) { const char *e = getenv("RC_DRAWLOG"); pl = e ? atoi(e) : 0; }
+    if (pl && (int)frame_no == pl) LOG("[pass] rt %08X %dx%d zs %08X ms %d fx_rt %08X done %d\n", cur_rt->addr, cur_rt->w, cur_rt->h,
+        cur_zs ? cur_zs->addr : 0, ms, fx_rt ? fx_rt->addr : 0, fx_done);
     barrier(CMD(), &cur_rt->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (cur_zs) barrier(CMD(), &cur_zs->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
                         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -570,6 +601,11 @@ static void begin_rendering(void) {
     if (cur_zs) {
         za.imageView = cur_zs->depth.view; za.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         za.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; za.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    }
+    if (ms > 1) {
+        ca.resolveImageView = ca.imageView; ca.resolveImageLayout = ca.imageLayout; ca.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        za.resolveImageView = za.imageView; za.resolveImageLayout = za.imageLayout; za.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        ca.imageView = ms_color.view; za.imageView = ms_depth.view;
     }
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = (VkRect2D){{0, 0}, {(uint32_t)cur_rt->hw, (uint32_t)cur_rt->hh}};
@@ -1525,7 +1561,7 @@ static VkSampler get_sampler(int i, int rect) {
 /* ================================================================ pipelines */
 
 typedef struct {
-    uint32_t blend_en, sf, df, eq, cmask, topo, has_z, zclamp, spec;   /* spec: index + 1 in fspecs, 0 = the interpreter */
+    uint32_t blend_en, sf, df, eq, cmask, topo, has_z, zclamp, spec, samples;   /* spec: index + 1 in fspecs, 0 = the interpreter */
 } PipeKey;
 typedef struct { PipeKey key; VkPipeline p; } PipeEntry;
 static PipeEntry pipes[1024]; static int n_pipes;
@@ -1609,7 +1645,7 @@ static VkPipeline make_pipeline(const PipeKey *k) {
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL; rs.lineWidth = 1.0f; rs.depthClampEnable = has_depth_clamp && k->zclamp;
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples = (VkSampleCountFlagBits)k->samples;
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     VkPipelineColorBlendAttachmentState ba = {0};
     ba.blendEnable = k->blend_en;
@@ -2099,6 +2135,13 @@ static void fx_settings(void) {
     g_fx_lit = a && *a == '1';
     g_fx_fog = b ? atoi(b) : 0;
     if (g_fx_fog < 0 || g_fx_fog > 2) g_fx_fog = 0;
+    const char *m = getenv("RC_MSAA");
+    int n = m ? atoi(m) : 1;
+    VkSampleCountFlags can = pprops.limits.framebufferColorSampleCounts & pprops.limits.framebufferDepthSampleCounts & pprops.limits.framebufferStencilSampleCounts;
+    n = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
+    while (n > 1 && !(can & (VkSampleCountFlags)n)) n >>= 1;
+    if (n != g_msaa) ms_failed = 0;
+    g_msaa = n;
 }
 static FxView fx_views[4];
 static int fx_nviews, fx_done, fx_failed;
@@ -2115,7 +2158,7 @@ static int fx_debug(void) {
     return d;
 }
 
-static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) {
+static VkPipeline fx_pipeline_n(VkFormat fmt, const uint32_t *code, size_t size, int samples) {   /* samples > 1: with depth (ms_start) */
     VkShaderModule vs = 0, fs = 0;
     VkPipeline p = 0;
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, sizeof spv_touch_vert, spv_touch_vert};
@@ -2132,8 +2175,9 @@ static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) {
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL; rs.lineWidth = 1.0f; rs.cullMode = VK_CULL_MODE_NONE;
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples = (VkSampleCountFlagBits)samples;
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    if (samples > 1) { ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_ALWAYS; }
     VkPipelineColorBlendAttachmentState ba = {0};
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -2142,6 +2186,7 @@ static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) {
     VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, 0, 0, 2, dyn};
     VkPipelineRenderingCreateInfo pr = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     pr.colorAttachmentCount = 1; pr.pColorAttachmentFormats = &fmt;
+    if (samples > 1) pr.depthAttachmentFormat = pr.stencilAttachmentFormat = depth_fmt;
     VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &pr};
     ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp;
     ci.pRasterizationState = &rs; ci.pMultisampleState = &ms; ci.pDepthStencilState = &ds; ci.pColorBlendState = &cb;
@@ -2151,6 +2196,8 @@ static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) {
     if (fs) vkDestroyShaderModule(dev, fs, 0);
     return p;
 }
+
+static VkPipeline fx_pipeline(VkFormat fmt, const uint32_t *code, size_t size) { return fx_pipeline_n(fmt, code, size, 1); }
 
 static int fx_init(void) {
     VkDescriptorSetLayoutBinding b[7] = {
@@ -2176,9 +2223,26 @@ static int fx_init(void) {
     return fx_pipe_ao && fx_pipe_post && fx_pipe_light && fx_pipe_keep;
 }
 
+/* the multisampled images as attachments; also what one rendering must wait for from the one before */
+static void raw_barrier_ms(VkCommandBuffer cb) {
+    for (int i = 0; i < 2; i++) {
+        Img *im = i ? &ms_depth : &ms_color;
+        VkImageLayout to = i ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        b.oldLayout = im->layout; b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = im->img;
+        b.subresourceRange = (VkImageSubresourceRange){i ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &b);
+        im->layout = to;
+    }
+}
+
 /* full-screen triangle into view (w x h), limited to area; t = depth, color, ao; fx_more: light, bloom, fog (post.frag) */
 static const VkDescriptorImageInfo *fx_more;
-static int fx_pass(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, VkDeviceSize uoff, const VkDescriptorImageInfo t[3]) {
+static int fx_draw(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, VkDeviceSize uoff, const VkDescriptorImageInfo t[3], VkImageView zview, int keep) {
     Frame *f = &frames[fi];
     VkDescriptorSet set;
     VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, f->dpool, 1, &fx_dsl};
@@ -2199,6 +2263,14 @@ static int fx_pass(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, 
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = (VkRect2D){{0, 0}, {(uint32_t)w, (uint32_t)h}};
     ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
+    VkRenderingAttachmentInfo za = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, sa;
+    if (zview) {
+        ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        za.imageView = zview; za.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        za.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; za.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        sa = za; sa.loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        ri.pDepthAttachment = &za; ri.pStencilAttachment = &sa;
+    }
     vkCmdBeginRendering(cb, &ri);
     VkViewport vpt = {0, 0, (float)w, (float)h, 0, 1};
     vkCmdSetViewport(cb, 0, 1, &vpt);
@@ -2208,6 +2280,46 @@ static int fx_pass(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, 
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, fx_pl, 0, 1, &set, 1, &dof);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
+    return 1;
+}
+static int fx_pass(VkPipeline p, VkImageView view, int w, int h, VkRect2D area, VkDeviceSize uoff, const VkDescriptorImageInfo t[3]) {
+    return fx_draw(p, view, w, h, area, uoff, t, 0, 0);
+}
+
+/* Gets the multisampled images ready for cur_rt / cur_zs, outside a rendering: at the size and sample count asked for, and
+ * holding what the surface holds. Stencil starts at 0, or stays when only the colour surface changed: the game clears depth
+ * and stencil with one screen buffer bound, then draws the scene into another. */
+static int ms_start(void) {
+    static VkPipeline pipes_n[4];   /* 2, 4, 8 samples; kept: one may be in use in this frame */
+    int w = HP(cur_rt->aw), h = HP(cur_rt->ah);
+    Frame *f = &frames[fi];
+    if (!fx_pl && !fx_init()) return 0;
+    if (ms_n != g_msaa || ms_w < w || ms_h < h) {
+        img_destroy_later(&ms_color); img_destroy_later(&ms_depth);
+        ms_rt = NULL; ms_zs = NULL; ms_n = 0;
+        if (!img_create_n(&ms_color, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, g_msaa) ||
+            !img_create_n(&ms_depth, (uint32_t)w, (uint32_t)h, 1, depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                          VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, g_msaa)) return 0;
+        ms_w = w; ms_h = h; ms_n = g_msaa;
+        LOG("[gpu] MSAA %dx, %dx%d\n", ms_n, w, h);
+    }
+    if (ms_rt == cur_rt && ms_zs == cur_zs) { raw_barrier_ms(CMD()); return 1; }
+    VkPipeline *pipe = &pipes_n[ms_n >= 8 ? 3 : ms_n >= 4 ? 2 : 1];
+    if (!*pipe) *pipe = fx_pipeline_n(VK_FORMAT_R8G8B8A8_UNORM, spv_msinit_frag, sizeof spv_msinit_frag, ms_n);
+    if (!*pipe) return 0;
+    VkDeviceSize o;
+    if (!ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o)) return 0;
+    VkCommandBuffer cb = CMD();
+    barrier(cb, &cur_rt->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(cb, &cur_zs->depth, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    raw_barrier_ms(cb);
+    VkDescriptorImageInfo c = {blit_sampler, cur_rt->color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo t[3] = {{depth_sampler, cur_zs->dview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, c, c};
+    int aw = HP(cur_zs->w) < w ? HP(cur_zs->w) : w, ah = HP(cur_zs->h) < h ? HP(cur_zs->h) : h;
+    VkRect2D all = {{0, 0}, {(uint32_t)aw, (uint32_t)ah}};
+    if (!fx_draw(*pipe, ms_color.view, aw, ah, all, o, t, ms_depth.view, ms_zs == cur_zs)) return 0;
+    raw_barrier_ms(cb);
+    ms_rt = cur_rt; ms_zs = cur_zs;
     return 1;
 }
 
@@ -2455,7 +2567,7 @@ static FxView *fx_view(void) {
 /* called for each draw with its targets selected */
 static void fx_watch(const float (*v)[4], uint32_t nv, uint32_t ni) {
     fx_settings();
-    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog) || fx_done) return;
+    if ((!g_fxaa && !g_ao && !g_fx_lit && !g_fx_fog && g_msaa < 2) || fx_done) return;
     if (fx_rt && fx_rt != cur_rt) {   /* the scene is read into another surface: it is finished */
         for (int i = 0; i < 4; i++) {
             if (!(KREG(K_TEX_CONTROL0(i)) >> 30 & 1)) continue;
@@ -2907,7 +3019,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     /* pipeline + dynamic state */
     int has_z = cur_zs != NULL;
     PipeKey k = {KREG(K_BLEND_EN) & 1, KREG(K_BLEND_SFACTOR), KREG(K_BLEND_DFACTOR), KREG(K_BLEND_EQUATION),
-                 KREG(K_COLOR_MASK), (uint32_t)topo, (uint32_t)has_z, depth_clamp(), 0};
+                 KREG(K_COLOR_MASK), (uint32_t)topo, (uint32_t)has_z, depth_clamp(), 0, (uint32_t)r_ms};
     if (!u->mode[3]) k.spec = fspec_index(u->comb, u->tmode, u->alpha[2] > 0 ? 1 + (uint32_t)u->alpha[1] : 0);
     if (g_cap_dbg) k.blend_en = 0;   /* draw ids: the last draw wins */
     if (!k.blend_en) k.sf = k.df = k.eq = 0;
@@ -3683,7 +3795,7 @@ static void scale_apply(float want) {
     memset(rts, 0, sizeof rts);
     memset(zss, 0, sizeof zss);
     n_rts = n_zss = 0;
-    cur_rt = r_rt = fx_rt = last_present = last_fb = NULL;
+    cur_rt = r_rt = fx_rt = ms_rt = last_present = last_fb = NULL;
     cur_zs = r_zs = fx_zs = NULL;
     LOG("[gpu] render scale %.3f -> %.3f\n", (double)g_scale, (double)want);
     g_scale = want;
@@ -3765,6 +3877,7 @@ static void flip_impl(uint32_t addr) {
     fxl_reset();
     fx_rt = NULL; fx_zs = NULL;
     fx_nviews = fx_done = fx_kz_on = 0;
+    ms_rt = NULL; ms_zs = NULL;
     submit_and_present(s);
     if (g_scale_req) { scale_user = (float)g_scale_req; g_scale_req = 0; }
     {

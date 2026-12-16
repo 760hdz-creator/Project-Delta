@@ -359,3 +359,18 @@ files in game/Movies, not Bink).
 - Fixed: the 720x480 surface was shown 2:1 (12.5% too wide, thin bars in a 16:9 window); 720 now counts as 640.
 - Tested: YYY_01B with every setting in one run, GEO_01A menu and settings.ini; 60 fps, no fatals. RC_GPU with a second
   card: not tested (one card here).
+- Batch 2 DONE: RC_FOV, RC_HDR / RC_HDRWHITE / RC_HDRHL, RC_FX (lighting + bloom), RC_FOG=1..2, RC_MSAA=2/4/8.
+  - The scene ends (fx_watch) when the game samples it into another surface (its own glow) or draws the first flat blended
+    quad over it. fx_apply runs there; the HUD comes after it.
+  - The game clears the depth buffer before the weapon. fx_merge_depth keeps the world's depth across it; before that, all
+    depth effects (ambient occlusion too) saw only the weapon in first person.
+  - Units: standing eye height 147, a commando about 180, near plane 10, depth = 1.00015 - 10 / w.
+  - fx_light.h: lights are the glowing sprites (quads, no depth write). Blend one / one = glow; one / one minus colour is
+    also dust and smoke, so it counts only if the texture has hot parts. The level's own lights are baked.
+  - MSAA: the scene goes to multisampled images, resolved into the surface at every end of rendering (begin_rendering,
+    ms_start). The game clears with one screen buffer bound and draws into another with the same depth: the stencil must
+    survive that switch, or the sky covers the level.
+  - Debug: RC_FXDEBUG=3 light, 4 bloom, 5 fog, 6 height (red under the eye, green over, 500 = full), 7 logs every sprite;
+    RC_FXLIGHT, RC_FXBLOOM, RC_FOGHAZE, RC_FOGMIST in percent; RC_DRAWLOG also lists the passes.
+  - Tested: GEO_01A, RAS_01A, PRO with validation, 0 errors. Not tested: a real HDR screen, split screen with lighting or
+    fog (they stay off there), HUD markers at a wide field of view.

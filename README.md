@@ -126,9 +126,12 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Upscaling | AMD FSR 1 or NVIDIA Image Scaling, each at Quality, Balanced or Performance: draws fewer pixels and enlarges them, for slower cards. Works on any card |
 | Sharpening, CRT look | Picture filters |
 | Contrast, colour strength, colour mood | -30 % to +30 %; moods Warm, Cold, Grim and Vivid |
-| Anti-aliasing | FXAA |
+| Anti-aliasing | MSAA 2x, 4x or 8x; FXAA |
+| Field of view | Original, or 100 to 120 degrees; weapon zoom stays as it was |
 | Texture filtering | Off, 2x to 16x anisotropic |
-| Lighting | Ambient occlusion, specular highlights, bump mapping |
+| Lighting | Original, or Enhanced: blaster bolts, sparks and explosions light what is around them, and bright parts glow. Ambient occlusion, specular highlights, bump mapping |
+| Fog | Original, Light or Strong: haze in the distance and mist over the floor |
+| HDR | For HDR screens: paper white 100 to 300 nits, highlights Off, Medium or Strong. Not yet tried on a real HDR screen |
 | Controls | Invert up / down, invert left / right; second controller; button icons |
 
 The same settings are in `settings.ini` in the install folder, and most of them in the in-game pause menu.
@@ -218,8 +221,8 @@ the models are in [tools/hdtex/ATTRIBUTION.md](tools/hdtex/ATTRIBUTION.md).
   original Xbox icons.
 - **Keyboard:** arrows = D-pad, Enter = Start, Backspace = Back, Z X C V = A B X Y, F / G = Black / White,
   Q / E = left / right trigger, WASD = move, IJKL = look.
-- **Esc** or **F1:** the pause menu (fullscreen, frame rate, brightness, camera direction, supersampling,
-  anti-aliasing, ambient occlusion, texture filtering).
+- **Esc** or **F1:** the pause menu (fullscreen, frame rate, brightness, camera direction, and the
+  graphics settings above).
 - **F11:** fullscreen on and off.
 
 ## How it works
