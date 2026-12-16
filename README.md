@@ -80,7 +80,7 @@ Early, but the game runs. Tested on Windows 11.
 | All 78 maps | Every campaign, multiplayer and briefing map loads (map sweep, `tools/level_sweep.py`) |
 | Rendering | Bump-mapped armor, weapons and world, fog, gamma ramp; compared with Xbox footage |
 | Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
-| Movies (XMV) | The intro and the trailer play at the right speed with their sound; optional HD movies, made on your PC. The extras in the menu are not checked yet |
+| Movies (XMV) | The intro, the trailer and the extras in the menu play at the right speed; optional HD movies, made on your PC |
 | Installer and launcher | Built: installs from your disc image, all display and graphics settings |
 | PC graphics settings | Built: ray and path traced lighting, materials, upscaling (FSR 3, DLSS), frame generation, HDR, fog, field of view; tried on one NVIDIA card only, see [Launcher and settings](#launcher-and-settings) |
 | Texture pack | SWRC Reskin-Remaster (PC) works; our own HD textures for the whole game, see [Texture pack](#texture-pack) |

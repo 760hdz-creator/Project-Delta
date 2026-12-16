@@ -314,7 +314,7 @@ void x86_hook(X86Context *c, uint32_t va) {
         const char *path = NULL;
         for (; at < 0x180 && !(path && strstr(path, ".xmv")); at += 4) path = fs_path_of(RD32(d + at));   /* its file handle */
         if (getenv("RC_XMVLOG")) LOG("[xmv] vb %u game %u t %u base %u | time %u surface %08X file %s at +%X\n", g_vblanks, RD32(0x3A9028), (unsigned)(sched_now_100ns() / 10000), RD32(d + 0xB8), RD32(d + 0xE4), RD32(ARG(1) + 4), path ? path : "?", at - 4);
-        if (path) hdmovie_show(path, RD32(d + 0xE4) + RD32(d + 0xC8), RD32(ARG(1) + 4) & 0x03FFFFFF);
+        if (path) hdmovie_show(path, RD32(d + 0xE4), RD32(ARG(1) + 4) & 0x03FFFFFF);
         return;
     }
     static int on = -1;

@@ -412,8 +412,11 @@ files in game/Movies, not Bink).
   decodes ahead on a thread. The hook on 0x2D4715 (a decoded picture goes to a surface) gives file, time and surface; the
   overlay and the texture path then show the picture of that time. RC_HDMOVIES=<folder> or 0, RC_HDMLOG=1.
 - Our set is in out/hdmovies (3.3 GB, ignored by git, never published). LECIntro was made with the slower BHI model.
-- The texture path (extras, Menu_BG) has not been seen working: Menu_BG is decoded on the title screen but never drawn there,
-  with or without HD. The extras have not been opened in the menu.
+- The extras (main menu, EXTRAS) use the texture path: 469 of 469 recorded pictures of ExtrasAsh were the same picture as
+  the game's. The picture's time is decoder+0xE4 alone; adding the sound correction at +0xC8 put it one or two behind. The
+  other four extras were not opened. Menu_BG is decoded on the title screen but never drawn there, with or without HD.
+- Pressing a button in an extras movie crashed: a native script function was never lifted. The name + function tables in .data
+  (0x42F8xx to 0x4330xx: name, function, 0) list 724 of them; the 27 that were missing are in recomp/seeds_extra.txt now.
 - Every movie ran at half speed, which starved its sound. Three causes, all ours:
   1. The D3D DPC runs our pusher, and a flip waits there for the display. Two vertical blanks in one wait became one
      interrupt, so the game counted every second one (0x3A9028). nv2a_vblank now keeps the late one and raises it when the

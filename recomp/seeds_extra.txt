@@ -13,3 +13,31 @@ E3693
 E40BB
 82F28
 E380D
+# the rest are native script functions, found in the name + function tables in .data
+E8BF8  # SetBoneLocation
+EA61F  # DrawDebugLine
+856C4  # KSetStayUpright
+85465  # KSetActorGravScale
+901B9  # KRemoveLifterFromBone
+902CD  # KRemoveAllBoneLifters
+E9C66  # ForceFeedbackSupported
+1049B3  # MoveCacheEntry
+E337E  # ChildActors
+E350E  # BasedActors
+E3DF6  # VisibleActors
+E9D93  # GetServerNetworkAddress
+E5DB4  # GetAllButtonMappings
+102999  # PropagateBadCDKey
+103417  # ExitLevel
+F84EC  # PlayerWentBerserk
+E450A  # ZoneActors
+ED678  # PlayJumpSoundOnCurrentMaterial
+DE033  # WrapStringToArray
+C84DE  # Play
+207632  # AssignToSquad
+232C62  # IsDataPending
+231DD2  # BindPort
+23240F  # SendText
+2312AC  # ReadText
+22FFD8  # Reconnect
+22FE06  # GameSpyThink
