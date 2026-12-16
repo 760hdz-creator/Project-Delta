@@ -10,6 +10,7 @@
 
 volatile int g_fps = -1;   /* flip pacing (RC_FPS; the in-game menu sets 30 / 60) */
 #include "kelvin.h"
+#include "hdmovie.h"
 
 #define NV_BASE         0xFD000000u
 #define NV_SIZE         0x01000000u
@@ -400,12 +401,49 @@ static void stats_dump(void) {
     }
 }
 
+/* The 2D engine: D3DDevice_CopyRects (0x395FA0) describes the two surfaces on subchannel 3 and copies a rectangle with the image
+ * blit on subchannel 2. The menu's background movie goes to its texture this way. */
+static void blit_method(uint32_t subch, uint32_t method, uint32_t data) {
+    static uint32_t dma[2], fmt, pitch, off[2], op = 3, in, out;   /* [0] = source, [1] = destination */
+    if (subch == 3) {
+        if (method == 0x184 || method == 0x188) dma[method == 0x188] = data ? nv2a_dma_base(data) : 0;
+        else if (method == 0x300) fmt = data;
+        else if (method == 0x304) pitch = data;
+        else if (method == 0x308 || method == 0x30C) off[method == 0x30C] = data;
+        return;
+    }
+    if (method == 0x2FC) op = data;
+    else if (method == 0x300) in = data;    /* y << 16 | x */
+    else if (method == 0x304) out = data;
+    if (method != 0x308) return;            /* height << 16 | width: copies */
+    uint32_t bpp = fmt == 1 ? 1 : fmt >= 2 && fmt <= 5 ? 2 : 4, w = (data & 0xFFFF) * bpp, h = data >> 16;
+    uint32_t sp = pitch & 0xFFFF, dp = pitch >> 16, sb = (dma[0] + off[0]) & 0x03FFFFFF, db = (dma[1] + off[1]) & 0x03FFFFFF;
+    uint32_t s = sb + (in >> 16) * sp + (in & 0xFFFF) * bpp, d = db + (out >> 16) * dp + (out & 0xFFFF) * bpp;
+    int rendered = gpu_rendered(sb);        /* its picture is on the graphics card, not in the game's memory */
+    static uint32_t seen[16][2]; static int n_seen;   /* each kind of copy once */
+    int k = 0;
+    while (k < n_seen && (seen[k][0] != data || seen[k][1] != (fmt << 8 | op << 1 | (uint32_t)rendered))) k++;
+    if (k == n_seen && n_seen < 16) {
+        seen[k][0] = data; seen[k][1] = fmt << 8 | op << 1 | (uint32_t)rendered; n_seen++;
+        LOG("[blit] %08X -> %08X %ux%u fmt %X pitch %u/%u op %u%s\n", s, d, data & 0xFFFF, h, fmt, sp, dp, op, rendered ? ": a rendered surface, not copied" : "");
+    }
+    if (op != 3 || rendered || !w || !h) return;
+    if ((uint64_t)s + (uint64_t)(h - 1) * sp + w > 0x04000000 || (uint64_t)d + (uint64_t)(h - 1) * dp + w > 0x04000000) return;
+    int up = d > s;                         /* overlapping: from the last row */
+    for (uint32_t i = 0; i < h; i++) {
+        uint32_t y = up ? h - 1 - i : i;
+        memmove(g_mem + d + y * dp, g_mem + s + y * sp, w);
+    }
+    hdmovie_copied(sb, db);
+}
+
 static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
     if (pb_frame < 0) { const char *e = getenv("RC_PBFRAME"); pb_frame = e ? atoi(e) : 0; }
     if (subch == 0 && method == 0x1D94) pb_clears++;
     if (pb_log || (pb_frame && (pb_clears == pb_frame || subch != 0)))
         LOG("[pb] sub%u %04X = %08X\n", subch, method, data);
     if (method == 0) { sub_class[subch] = data; return; }
+    if (subch == 2 || subch == 3) blit_method(subch, method, data);
     if (subch != 0) return;   /* subchannel 0 = Kelvin (3D) */
     if (st_period) stats_method(method, data);
     g_kreg[method >> 2] = data;

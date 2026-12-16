@@ -789,6 +789,8 @@ static int rt_overwritten(Surface *s) {
     return rt_sum(s) != s->guest_sum;
 }
 
+int gpu_rendered(uint32_t addr) { Surface *s = find_rt(addr); return s && !rt_overwritten(s); }
+
 static void surface_size(int *w, int *h) {
     uint32_t ch = KREG(K_CLIP_H), cv = KREG(K_CLIP_V);
     *w = (int)((ch & 0xFFFF) + (ch >> 16));
@@ -1444,7 +1446,7 @@ static VkImageView get_cube(int i) {
 /* HD movie (hdmovie.c): the upscaled picture for the movie surface at addr, in that layout; NULL = show the game's own */
 static Img mv_img;
 static uint32_t mv_w, mv_h;
-static Img *hd_movie(VkCommandBuffer cb, uint32_t addr, VkImageLayout layout, const NvOverlay *o) {
+static Img *hd_movie(VkCommandBuffer cb, uint32_t addr, VkImageLayout layout, const NvOverlay *o, uint32_t tw, uint32_t th, uint32_t pitch) {
     static uint32_t held;   /* the picture mv_img holds */
     uint32_t w, h, index;
     const uint8_t *px = hdmovie_frame(addr, &w, &h, &index);
@@ -1466,7 +1468,8 @@ static Img *hd_movie(VkCommandBuffer cb, uint32_t addr, VkImageLayout layout, co
         uint8_t *p = ring_alloc(&f->stage, (VkDeviceSize)w * h * 4, 16, &off);
         if (!p) return NULL;
         memcpy(p, px, (size_t)w * h * 4);
-        if (o) hdmovie_check(px, w, h, index, g_mem + o->addr, o->w, o->h, o->pitch);
+        if (o) hdmovie_check(px, w, h, index, g_mem + o->addr, o->w, o->h, o->pitch, 2);
+        else hdmovie_check(px, w, h, index, g_mem + addr, tw, th, pitch, 4);
         barrier(cb, &mv_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkBufferImageCopy rg = {off, w, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
         vkCmdCopyBufferToImage(cb, f->stage.buf, mv_img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
@@ -1509,9 +1512,9 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
     }
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return 0;
     *tw = w; *th = h;
-    if (w == h && w >= 256) {   /* the menu's background movie */
+    if (w == h && w >= 256 && f.bpp == 4 && pitch) {   /* the menu's background movie */
         Frame *fr = &frames[fi];
-        Img *mv = hd_movie(fr->up, addr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, NULL);
+        Img *mv = hd_movie(fr->up, addr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, NULL, (uint32_t)w, (uint32_t)h, pitch);
         if (mv) { fr->up_used = 1; return mv->view; }
     }
     if (f.kind == TF_DEPTH) {   /* shadow map: sample the host depth surface at this address */
@@ -3870,7 +3873,7 @@ static void overlay_draw(VkCommandBuffer cb, Frame *f, Surface *s) {
     NvOverlay o;
     if (!s || !nv2a_overlay(&o)) return;
     if (o.w > 2048 || o.h > 2048 || o.pitch < o.w * 2) return;
-    Img *pic = hd_movie(cb, o.addr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &o);
+    Img *pic = hd_movie(cb, o.addr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &o, 0, 0, 0);
     uint32_t pw = pic ? mv_w : o.w, ph = pic ? mv_h : o.h;
     if (!pic) {
         if (ov_w != o.w || ov_h != o.h) {

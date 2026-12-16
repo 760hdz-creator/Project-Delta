@@ -3,7 +3,8 @@
  * The game keeps decoding its XMV (sound and timing come from there). Each time its decoder writes a picture into a surface
  * (hook on XMV 0x2D4715, hle.c), hdmovie_show() gets the file, the picture's time and the surface's address. When the folder
  * of HD movies holds <name>.gtm (tools/hdtex/movies.py), the renderer then finds the HD picture of that time wherever that
- * address is shown: on the video overlay (intro, trailer, extras) or as a texture (the menu's background). A thread decodes
+ * address is shown: on the video overlay (intro, trailer, extras) or as a texture (the background of the menus, which the game
+ * copies to the texture first: hdmovie_copied). A thread decodes
  * the next few pictures ahead, so that the renderer normally finds its picture ready.
  *
  * .gtm, little endian: "GTMV", u32 version (2), u32 width, u32 height, u32 count, count pairs (u32 offset, u32 size), the
@@ -52,6 +53,7 @@ static uint32_t *g_table, *g_time;   /* count pairs: offset, size; count times i
 static char g_name[64];
 static struct { uint8_t *px; uint32_t cap, gen; int index, busy, bad; } slot[SLOTS];
 static struct { uint32_t addr; int index; } recent[RECENT];   /* what the game decoded last, newest first; index -1 = none */
+static struct { uint32_t addr; int index; } copied = {0, -1};   /* the picture last copied to another surface */
 static int g_shown = -1, g_thread;   /* the slot the renderer was last given */
 
 static void close_locked(void) {
@@ -60,6 +62,7 @@ static void close_locked(void) {
     free(g_table); free(g_time); g_table = g_time = NULL;
     g_name[0] = 0;
     for (int k = 0; k < RECENT; k++) recent[k].index = -1;
+    copied.index = -1;
     g_gen++;
 }
 
@@ -114,6 +117,7 @@ static int find(int index) {
 /* is this picture still of use: one the game decoded last, or one of the next few */
 static int wanted(int index) {
     for (int k = 0; k < RECENT; k++) if (recent[k].index == index) return 1;
+    if (copied.index == index) return 1;
     return (index + g_count - recent[0].index) % g_count <= AHEAD;
 }
 
@@ -128,6 +132,7 @@ static void run(void) {
                 if (find(n) < 0) i = n;
             }
             for (int k = 1; k < RECENT && i < 0; k++) if (recent[k].index >= 0 && find(recent[k].index) < 0) i = recent[k].index;
+            if (i < 0 && copied.index >= 0 && find(copied.index) < 0) i = copied.index;
         }
         for (int k = 0; k < SLOTS && i >= 0 && s < 0; k++)
             if (k != g_shown && (slot[k].gen != g_gen || !wanted(slot[k].index))) s = k;
@@ -221,6 +226,17 @@ void hdmovie_show(const char *guest_path, uint32_t ms, uint32_t addr) {
     UNLOCK();
 }
 
+void hdmovie_copied(uint32_t src, uint32_t dst) {
+    LOCK();
+    if (copied.addr == dst) copied.index = -1;
+    for (int k = 0; k < RECENT; k++)
+        if (recent[k].index >= 0 && recent[k].addr == src) {
+            copied.addr = dst; copied.index = recent[k].index;
+            break;
+        }
+    UNLOCK();
+}
+
 void hdmovie_close(const char *guest_path) {
     char name[64];
     if (!movie_name(guest_path, name)) return;
@@ -237,6 +253,7 @@ const uint8_t *hdmovie_frame(uint32_t addr, uint32_t *w, uint32_t *h, uint32_t *
     g_shown = -1;
     int i = -1;
     for (int k = 0; k < RECENT && i < 0; k++) if (recent[k].index >= 0 && recent[k].addr == addr) i = recent[k].index;
+    if (i < 0 && copied.index >= 0 && copied.addr == addr) i = copied.index;
     if (g_f && i >= 0) {
         uint32_t gen = g_gen;
         int s, waited = 0;
@@ -257,15 +274,16 @@ const uint8_t *hdmovie_frame(uint32_t addr, uint32_t *w, uint32_t *h, uint32_t *
 
 /* The mean brightness difference over a 32 x 24 grid, and the same for the HD picture before it. "previous" clearly below the
  * first number for many pictures in a row would mean that the two movies are a picture apart. */
-void hdmovie_check(const uint8_t *hd, uint32_t hd_w, uint32_t hd_h, uint32_t index, const uint8_t *yuy2, uint32_t w, uint32_t h,
-                   uint32_t pitch) {
+void hdmovie_check(const uint8_t *hd, uint32_t hd_w, uint32_t hd_h, uint32_t index, const uint8_t *own, uint32_t w, uint32_t h,
+                   uint32_t pitch, int bpp) {
     static uint8_t prev[32 * 24];
     if (!logging()) return;
     uint32_t d_cur = 0, d_prev = 0;
     for (uint32_t gy = 0; gy < 24; gy++)
         for (uint32_t gx = 0; gx < 32; gx++) {
             uint32_t sx = (gx * 2 + 1) * w / 64, sy = (gy * 2 + 1) * h / 48, hx = (gx * 2 + 1) * hd_w / 64, hy = (gy * 2 + 1) * hd_h / 48;
-            int y = (yuy2[sy * pitch + sx * 2] - 16) * 255 / 219;
+            const uint8_t *q = own + sy * pitch + sx * bpp;
+            int y = bpp == 2 ? (q[0] - 16) * 255 / 219 : (q[2] * 77 + q[1] * 150 + q[0] * 29) >> 8;
             const uint8_t *p = hd + ((size_t)hy * hd_w + hx) * 4;
             int l = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
             d_cur += (uint32_t)abs(l - y);

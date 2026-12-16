@@ -71,7 +71,7 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - 8gramlabs_project_delta_katarn_class_launcher.html: the user's launcher mockup (added 10:30 PM), committed.
 
 ## Title screen reached (2026-12-07 ~12:40 AM)
-- RC_SHOT frame 1500 (visible run, 2nd monitor): "STAR WARS REPUBLIC COMMANDO / PRESS START" over Menu_BG.xmv, correct.
+- RC_SHOT frame 1500 (visible run, 2nd monitor): "STAR WARS REPUBLIC COMMANDO / PRESS START", correct. (The picture behind it is a still texture. Menu_BG.xmv is the background of the menus after it.)
 - DSOUND HLE (XDK 5849) in dsound.c: C wrappers mapped by tools/ds_map.py (arg counts from each wrapper's ret);
   recomp/hle.txt lists them; lift.py DSOUND_HLE = True, DSOUND_LIFT = pure helpers + 4 CRT initializers
   (table 0x42D2CC). XAudioCalculatePitch HLE'd (4096*log2(f/48000)). Stream SetFormat (ADPCM) done.
@@ -415,9 +415,15 @@ files in game/Movies, not Bink).
 - The extras (main menu, EXTRAS): 469 of 469 recorded pictures of ExtrasAsh were the same picture as
   the game's. The picture's time is decoder+0xE4 alone; adding the sound correction at +0xC8 put it one or two behind. All
   five extras play and show their HD pictures, checked for the first 17 to 22 s. In ExtrasInterview the game's own picture
-  trails its clock by one after a late-picture skip near 1.1 s, so the HD picture, which follows the clock, is 1/30 s early. All movies seen so far, the
-  extras too, use the overlay. The texture path ("shown as a texture" in the log) never ran: Menu_BG is decoded on the title
-  screen but its HD picture is not shown anywhere yet.
+  trails its clock by one after a late-picture skip near 1.1 s, so the HD picture, which follows the clock, is 1/30 s early. The intro, the
+  trailer and the extras use the overlay, the menus' background uses the texture path.
+- Menu_BG plays behind the menus after the title (profiles, main menu, extras list), as a 256x256 ARGB texture. It was black
+  until 2026-12-16, HD or not: the game copies each picture from the decoder's surface to the texture with D3D CopyRects
+  (0x395FA0), and nv2a.c ignored every method of the 2D engine. blit_method() in nv2a.c now does these copies (subchannel 3
+  surfaces, subchannel 2 image blit, SRCCOPY only) and tells hdmovie_copied() which picture went where. Each kind of copy is
+  logged once as [blit]. A source that was rendered is skipped, because its picture is not in guest memory. Other copies seen:
+  one 640x480 at boot; none in GEO_01A.
+  Checked: own and HD picture side by side (difference about 3 of 255), the loop, an extras movie and back, GEO_01A.
 - Pressing a button in an extras movie crashed: a native script function was never lifted. The name + function tables in .data
   (0x42F8xx to 0x4330xx: name, function, 0) list 724 of them; the 27 that were missing are in recomp/seeds_extra.txt now.
 - Every movie ran at half speed, which starved its sound. Three causes, all ours:

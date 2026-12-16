@@ -135,4 +135,5 @@ void gpu_init(void);
 void gpu_draw(int topo, const float (*v)[4], uint32_t nv, const uint32_t *idx, uint32_t ni);
 void gpu_clear(uint32_t flags);              /* NV097_CLEAR_SURFACE */
 void gpu_flip(uint32_t surface_phys);        /* present the surface at this physical address */
+int gpu_rendered(uint32_t addr);            /* the surface at this address was rendered; guest memory does not hold it */
 void gpu_vblank(void);                       /* 60 Hz, DPC thread: presents the overlay when no 3D flips happen */
