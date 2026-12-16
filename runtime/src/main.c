@@ -118,6 +118,24 @@ void x86_cpuid(uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx) {
 uint64_t x86_rdtsc(X86Context *c) { (void)c; return sched_now_100ns() * 733 / 10; /* 733 MHz */ }
 int rc_widescreen(void) { const char *e = getenv("RC_WIDESCREEN"); return !(e && *e == '0'); }
 
+/* Field of view (RC_FOV = horizontal degrees on a 16:9 screen, 96 to 130; unset: the game's 95.6, its "85"). Both axes
+ * widen by the same tangent factor. x: the game's half angle. The world is 85; the first-person weapon (exactly 84) keeps
+ * its size, the shadow projectors (40 and less) keep their detail, and a scope's zoom gets less of it the closer it is. */
+static double fov_zoom(double x) {
+    extern volatile int g_set_gen;
+    static int gen = -1;
+    static double k = 1;
+    if (gen != g_set_gen) {
+        const char *e = getenv("RC_FOV");
+        double d = e ? atof(e) : 0;
+        gen = g_set_gen;
+        k = d >= 96 && d <= 130 ? tan(d * 3.14159265358979 / 360) / tan(0.83449) : 1;
+    }
+    double deg = x * 360 / 3.14159265358979, t = (deg - 45) / 40;
+    if (k == 1 || t <= 0 || fabs(deg - 84) < 0.02) return 1;
+    return 1 + (k - 1) * (t > 1 ? 1 : t);
+}
+
 /* Every x87 fptan of the game comes here (recomp/lift.py), with its address. RC_TANLOG=1 logs the sites in use
  * (to find the camera FOV ones). */
 double rc_fptan(double x, uint32_t va) {
@@ -129,6 +147,18 @@ double rc_fptan(double x, uint32_t va) {
         int i;
         for (i = 0; i < 64 && sites[i] && sites[i] != va; i++) {}
         if (i < 64) { sites[i] = va; if (counts[i]++ < 3) LOG("[tan] %06X x %.5f (fov %.2f)\n", va, x, x * 360 / 3.14159265358979); }
+        if (va == 0x136CC1u || va == 0x136D46u) {   /* each projection in use: vertical and horizontal angle, when first seen */
+            static float seen[256][2], vert; static int ns;
+            if (va == 0x136CC1u) vert = (float)x;
+            else {
+                int k = 0;
+                while (k < ns && !(fabsf(seen[k][0] - vert) < 2e-3f && fabsf(seen[k][1] - (float)x) < 2e-3f)) k++;
+                if (k == ns && ns < 256) {
+                    seen[ns][0] = vert; seen[ns++][1] = (float)x;
+                    LOG("[tan] projection %d: vertical %.2f horizontal %.2f degrees, call %llu\n", ns, vert * 360 / 3.14159265, x * 360 / 3.14159265, (unsigned long long)calls);
+                }
+            }
+        }
         if (calls >= 30000 && calls < 30040) LOG("[tan] call %llu: %06X x %.5f\n", (unsigned long long)calls, va, x);
         if (++calls % 20000 == 0)
             for (i = 0; i < 64 && sites[i]; i++) LOG("[tan] %06X: %u calls\n", sites[i], counts[i]);
@@ -138,8 +168,10 @@ double rc_fptan(double x, uint32_t va) {
      * through it: the world, the sky, the first-person weapon (84 degrees, x = y) and the shadow projectors (their
      * texture is rendered and projected with the same matrix, so they stay right). */
     extern volatile float g_wide_kx, g_wide_ky;
-    if (va == 0x136D46u) return tan(x) * g_wide_kx;
-    if (va == 0x136CC1u) return tan(x) * g_wide_ky;
+    static double zoom = 1;   /* vertical first, then horizontal, for each projection */
+    if (va == 0x136CC1u) zoom = fov_zoom(x);
+    if (va == 0x136D46u) return tan(x) * g_wide_kx * zoom;
+    if (va == 0x136CC1u) return tan(x) * g_wide_ky * zoom;
     return tan(x);
 }
 

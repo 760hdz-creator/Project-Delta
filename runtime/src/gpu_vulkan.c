@@ -487,7 +487,7 @@ typedef struct {
     uint32_t drawn_frame, sum_frame;   /* guest_sum taken / checked in this frame */
     uint64_t guest_sum;                /* guest memory under it when it was drawn (rt_overwritten) */
 } Surface;
-typedef struct { uint32_t addr; int w, h; Img depth; VkImageView dview; } ZSurface;   /* w, h: allocated (grows only) */   /* dview: depth aspect only (shadow maps) */
+typedef struct { uint32_t addr; int w, h; Img depth; VkImageView dview; uint32_t last_frame; } ZSurface;   /* w, h: allocated (grows only) */   /* dview: depth aspect only (shadow maps) */
 /* Kamino (PRO) keeps 15 character shadow textures and 12 screen buffers, and redraws one shadow a frame. With 16 slots,
  * freed by the last draw, shadows still in use were dropped and came back black: floors and walls flickered. */
 #define MAX_RTS 64
@@ -613,7 +613,11 @@ static ZSurface *get_zs(uint32_t addr, int w, int h) {
     ZSurface *z = NULL;
     for (int i = 0; i < n_zss; i++) if (zss[i].addr == addr) z = &zss[i];
     if (z) { if (w < z->w) w = z->w; if (h < z->h) h = z->h; }
-    if (!z) z = n_zss < 8 ? &zss[n_zss++] : &zss[0];
+    if (!z && n_zss < 8) z = &zss[n_zss++];
+    if (!z) {   /* full: the one bound longest ago */
+        z = &zss[0];
+        for (int i = 1; i < n_zss; i++) if (zss[i].last_frame < z->last_frame) z = &zss[i];
+    }
     if (z->dview) { vkDeviceWaitIdle(dev); vkDestroyImageView(dev, z->dview, 0); z->dview = 0; }   /* rare: grows only */
     img_destroy_later(&z->depth);
     z->addr = addr; z->w = w; z->h = h;
@@ -685,6 +689,7 @@ static int select_targets(void) {
     if (zfmt) {
         uint32_t zaddr = (nv2a_dma_base(KREG(K_DMA_ZETA)) + KREG(K_ZETA_OFFSET)) & 0x03FFFFFF;
         cur_zs = get_zs(zaddr, w, h);
+        if (cur_zs) cur_zs->last_frame = frame_no;
     }
     return 1;
 }
