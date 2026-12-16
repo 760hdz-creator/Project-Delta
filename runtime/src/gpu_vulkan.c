@@ -30,6 +30,7 @@
 #include "hdtex.h"
 #include "kelvin.h"
 #include "shaders_spv.h"
+#include "nis.h"
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
@@ -38,7 +39,8 @@ volatile float g_aniso;   /* max sampler anisotropy, 0 = off (RC_ANISO, menu.c) 
 static int has_aniso;
 static int has_bc = 1;   /* textureCompressionBC: most Mali and older Adreno GPUs lack it (RC_NOBC=1 forces the CPU path) */
 static VkSurfaceTransformFlagBitsKHR sc_transform;
-static int g_scale = 2;   /* RC_SCALE=1..8: host render-target scale over the guest resolution */
+static float g_scale = 2;   /* host render-target scale over the guest resolution: RC_SCALE=1..8, or what RC_UPSCALE draws at */
+#define HP(v) ((int)((float)(v) * g_scale + 0.5f))   /* guest pixels -> host pixels */
 /* Ultrawide and other display shapes (RC_ASPECT): "" (default) fills the window. A window wider than the game's
  * aspect (16:9, or 4:3 with RC_WIDESCREEN=0) widens the game's horizontal field of view by g_wide_kx (main.c
  * rc_fptan, hor+); a taller one widens the vertical one by g_wide_ky. 2D draws (HUD, text) to the displayed surface
@@ -502,7 +504,7 @@ static void end_rendering(void) {
 
 /* the NV2A draws only inside the surface clip: scissor from its origin to the surface's size */
 static void set_clip_scissor(void) {
-    int x = clip_x * g_scale, y = clip_y * g_scale;
+    int x = HP(clip_x), y = HP(clip_y);
     if (x >= cur_rt->hw) x = 0;
     if (y >= cur_rt->hh) y = 0;
     VkRect2D sc = {{x, y}, {(uint32_t)(cur_rt->hw - x), (uint32_t)(cur_rt->hh - y)}};
@@ -577,7 +579,7 @@ static Surface *get_rt(uint32_t addr, int w, int h) {
     Surface *s = find_rt(addr);
     if (s && s->w == w && s->h == h) return s;
     if (s && w <= s->aw && h <= s->ah) {   /* clip changed within the allocation (cutscene letterbox 640x420/480) */
-        s->w = w; s->h = h; s->hw = w * g_scale; s->hh = h * g_scale;
+        s->w = w; s->h = h; s->hw = HP(w); s->hh = HP(h);
         return s;
     }
     end_rendering();
@@ -590,7 +592,7 @@ static Surface *get_rt(uint32_t addr, int w, int h) {
         } else s = &rts[n_rts++];
     }
     img_destroy_later(&s->color);
-    s->addr = addr; s->w = s->aw = w; s->h = s->ah = h; s->hw = w * g_scale; s->hh = h * g_scale;
+    s->addr = addr; s->w = s->aw = w; s->h = s->ah = h; s->hw = HP(w); s->hh = HP(h);
     if (!img_create(&s->color, s->hw, s->hh, 1, VK_FORMAT_R8G8B8A8_UNORM,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                     VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) return NULL;
@@ -609,7 +611,7 @@ static ZSurface *get_zs(uint32_t addr, int w, int h) {
     if (z->dview) { vkDeviceWaitIdle(dev); vkDestroyImageView(dev, z->dview, 0); z->dview = 0; }   /* rare: grows only */
     img_destroy_later(&z->depth);
     z->addr = addr; z->w = w; z->h = h;
-    if (!img_create(&z->depth, w * g_scale, h * g_scale, 1, depth_fmt,
+    if (!img_create(&z->depth, HP(w), HP(h), 1, depth_fmt,
                     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return NULL;
     VkImageViewCreateInfo dvi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, z->depth.img, VK_IMAGE_VIEW_TYPE_2D, depth_fmt,
@@ -1422,6 +1424,9 @@ static VkImageView get_texture(int i, int *rect, int *tw, int *th, float *zmax) 
 }
 
 /* ---- samplers ---- */
+static void picture_read(void);
+static float up_ratio;   /* RC_UPSCALE: lines shown / lines drawn, 0 = off (picture_read) */
+static int up_bias;      /* 1 to 3: the ratio's mip bias */
 typedef struct { uint32_t address, filter, border; VkSampler s; } SamplerEntry;
 static SamplerEntry samplers[512]; static int n_samplers;
 static VkSampler blit_sampler, depth_sampler;
@@ -1436,7 +1441,7 @@ static VkSamplerAddressMode addr_mode(uint32_t m) {
 }
 
 static VkSampler get_sampler(int i, int rect) {
-    uint32_t a = KREG(K_TEX_ADDRESS(i)), f = (KREG(K_TEX_FILTER(i)) & 0x0FFF0000u) | (uint32_t)g_aniso << 8 | (uint32_t)rect, b = KREG(K_TEX_BORDER(i));
+    uint32_t a = KREG(K_TEX_ADDRESS(i)), f = (KREG(K_TEX_FILTER(i)) & 0x0FFF0000u) | (uint32_t)g_aniso << 8 | (uint32_t)up_bias << 1 | (uint32_t)rect, b = KREG(K_TEX_BORDER(i));
     for (int k = 0; k < n_samplers; k++)
         if (samplers[k].address == a && samplers[k].filter == f && samplers[k].border == b) return samplers[k].s;
     uint32_t mn = (f >> 16) & 0xFF, mg = (f >> 24) & 0xF;
@@ -1447,6 +1452,8 @@ static VkSampler get_sampler(int i, int rect) {
     ci.mipmapMode = mip_lin ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     ci.addressModeU = addr_mode(a & 0xF); ci.addressModeV = addr_mode((a >> 8) & 0xF); ci.addressModeW = addr_mode((a >> 16) & 0xF);
     ci.maxLod = mips && !rect ? 16.0f : 0.0f;
+    static const float bias[4] = {0, -0.585f, -0.766f, -1.0f};   /* upscaling: the mip level of the size shown, -log2(ratio) */
+    if (mips && !rect) ci.mipLodBias = bias[up_bias];
     if (g_aniso > 0 && mips && min_lin && !rect) {
         ci.anisotropyEnable = VK_TRUE;
         ci.maxAnisotropy = g_aniso < pprops.limits.maxSamplerAnisotropy ? g_aniso : pprops.limits.maxSamplerAnisotropy;
@@ -1771,6 +1778,7 @@ static int vk_init(void) {
     VkPhysicalDevice pds[8];
     vkEnumeratePhysicalDevices(inst, &n, pds);
     int best = -1, best_score = -1;
+    const char *card = getenv("RC_GPU");   /* RC_GPU=<part of the card's name> (launcher): that one, else the best */
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(pds[i], &p);
@@ -1783,6 +1791,7 @@ static int vk_init(void) {
             vkGetPhysicalDeviceSurfaceSupportKHR(pds[i], q, surface, &pres);
             if ((qp[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && pres) {
                 int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
+                if (card && *card && strstr(p.deviceName, card)) score += 100;
                 if (score > best_score) { best_score = score; best = (int)i; qfam = q; }
                 break;
             }
@@ -1906,14 +1915,15 @@ static int vk_init(void) {
         vkCmdClearColorImage(CMD(), white_cube.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &one, 1, &crg);
     }
     barrier(CMD(), &white_cube, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    LOG("[gpu] Vulkan ready: %s (API %u.%u), depth %s, scale %d\n", pprops.deviceName, VK_API_VERSION_MAJOR(pprops.apiVersion),
-        VK_API_VERSION_MINOR(pprops.apiVersion), depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8", g_scale);
+    LOG("[gpu] Vulkan ready: %s (API %u.%u), depth %s, scale %.2f\n", pprops.deviceName, VK_API_VERSION_MAJOR(pprops.apiVersion),
+        VK_API_VERSION_MINOR(pprops.apiVersion), depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8", (double)g_scale);
     return 1;
 }
 
 volatile int g_fxaa, g_ao;      /* RC_FXAA, RC_AO: also the in-game menu (menu.c) */
+static float scale_user = 2;    /* RC_SCALE */
 volatile int g_scale_req;       /* new RC_SCALE asked for by the in-game menu, applied at the next flip */
-int gpu_scale(void) { return g_scale_req ? g_scale_req : g_scale; }
+int gpu_scale(void) { return g_scale_req ? g_scale_req : (int)scale_user; }
 uint32_t gpu_frame(void) { return frame_no; }
 int gpu_has_aniso(void) { return has_aniso; }
 
@@ -1923,7 +1933,9 @@ void gpu_init(void) {
     if (getenv("RC_HEADLESS") && *getenv("RC_HEADLESS") == '1') { LOG("[gpu] headless: no window, nothing drawn\n"); return; }
     g_fxaa = getenv("RC_FXAA") && *getenv("RC_FXAA") == '1';
     g_ao = getenv("RC_AO") && *getenv("RC_AO") == '1';
-    if (getenv("RC_SCALE")) { g_scale = atoi(getenv("RC_SCALE")); if (g_scale < 1) g_scale = 1; if (g_scale > 8) g_scale = 8; }
+    if (getenv("RC_SCALE") && *getenv("RC_SCALE")) { scale_user = (float)atoi(getenv("RC_SCALE")); if (scale_user < 1) scale_user = 1; if (scale_user > 8) scale_user = 8; }
+    g_scale = scale_user;
+    picture_read();
 #ifdef _WIN32
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     CreateThread(NULL, 0, window_thread, ev, 0, NULL);
@@ -1947,6 +1959,45 @@ static void argb_to_f4(uint32_t c, float *o) {
     o[0] = ((c >> 16) & 0xFF) / 255.f; o[1] = ((c >> 8) & 0xFF) / 255.f; o[2] = (c & 0xFF) / 255.f; o[3] = (c >> 24) / 255.f;
 }
 
+/* ================================================================ settings of the whole picture
+ * RC_UPSCALE=1..3: AMD FSR 1 at Quality, Balanced, Performance; 8..10: NVIDIA Image Scaling at the same sizes (the
+ * numbers of Project Gauntlet's GT_FSR). RC_SCALE then has no effect: the game draws 1 / ratio of the lines shown.
+ * RC_SHARPEN=0..100, RC_CRT=1, RC_CONTRAST and RC_COLOR=-50..50, RC_MOOD=1 warm, 2 cold, 3 grim, 4 vivid.
+ * Read again when a setting changes (g_set_gen, rc_setting in menu.c). */
+extern volatile int g_set_gen;
+void rc_setseq(uint32_t frame);
+static int up_nis, pic_gen = -1, pic_lines;   /* pic_lines: host lines the game's picture fills in the window */
+static float pic_pp[8];
+static float env_pct(const char *name, float lo, float hi) {
+    const char *e = getenv(name);
+    float v = e ? (float)atof(e) / 100.f : 0.f;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+static void picture_read(void) {
+    static const float k[4] = {0, 1.5f, 1.7f, 2.0f};
+    const char *e = getenv("RC_UPSCALE");
+    int m = e ? atoi(e) : 0, nis = m >= 8 && m <= 10;
+    if (nis) m -= 7;
+    if (m < 1 || m > 3) m = 0;
+    up_nis = nis; up_ratio = k[m]; up_bias = m;
+    pic_pp[0] = env_pct("RC_SHARPEN", 0, 1);
+    pic_pp[2] = (e = getenv("RC_CRT")) && *e == '1';
+    pic_pp[3] = 480;
+    pic_pp[5] = env_pct("RC_CONTRAST", -0.5f, 0.5f);
+    pic_pp[6] = env_pct("RC_COLOR", -0.5f, 0.5f);
+    m = (e = getenv("RC_MOOD")) ? atoi(e) : 0;
+    pic_pp[7] = m > 0 && m < 5 ? (float)m : 0;
+    pic_gen = g_set_gen;
+}
+static float scale_wanted(void) {
+    if (pic_gen != g_set_gen) picture_read();
+    if (!up_ratio || !pic_lines) return scale_user;
+    int lines = (int)((float)pic_lines / up_ratio / 2.f + 0.5f) * 2;   /* even */
+    if (lines < 240) lines = 240;
+    if (lines > 480 * 8) lines = 480 * 8;
+    return (float)lines / 480.f;
+}
+
 /* ================================================================ world post-processing (RC_FXAA, RC_AO)
  * One pass over the 3D scene, before the HUD is drawn so that text stays sharp. The HUD is what the game draws from
  * pre-transformed vertices (vertex program, z = w = 0, no depth write). A frame without a HUD (some cutscenes) gets
@@ -1964,7 +2015,7 @@ static FxView fx_views[4];
 static int fx_nviews, fx_done, fx_hud, fx_failed;
 static VkDescriptorSetLayout fx_dsl;
 static VkPipelineLayout fx_pl;
-static VkPipeline fx_pipe_ao, fx_pipe_post;
+static VkPipeline fx_pipe_ao, fx_pipe_post, pic_easu, pic_nis, pic_last;
 static VkSampler fx_linear;
 static Img fx_color, fx_ao;
 static int fx_w, fx_h, fx_aw, fx_ah;
@@ -2085,8 +2136,8 @@ static void fx_apply(void) {
     if (!fxaa && !ao) return;
     if (!fx_pl && !fx_init()) { fx_failed = 1; LOG("[gpu] post-processing pipelines failed: off\n"); return; }
     Frame *f = &frames[fi];
-    int d = g_scale > 2 ? g_scale / 2 : 1;   /* occlusion at about 960 lines whatever the render scale */
-    int w = s->aw * g_scale, h = s->ah * g_scale, aw = (w + d - 1) / d, ah = (h + d - 1) / d;
+    int d = g_scale >= 4 ? (int)g_scale / 2 : 1;   /* occlusion at about 960 lines whatever the render scale */
+    int w = HP(s->aw), h = HP(s->ah), aw = (w + d - 1) / d, ah = (h + d - 1) / d;
     end_rendering();
     if (!fx_color.img || fx_w != w || fx_h != h) {
         img_destroy_later(&fx_color);
@@ -2114,7 +2165,7 @@ static void fx_apply(void) {
         if (!u) return;
         for (int i = 0; i < 4; i++) u->proj[i] = v->proj[i] * (float)g_scale;
         u->zp[0] = v->proj[4]; u->zp[1] = v->proj[5]; u->zp[2] = radius; u->zp[3] = strength;
-        area[k] = (VkRect2D){{v->x * g_scale, v->y * g_scale}, {(uint32_t)(v->w * g_scale), (uint32_t)(v->h * g_scale)}};
+        area[k] = (VkRect2D){{HP(v->x), HP(v->y)}, {(uint32_t)(HP(v->x + v->w) - HP(v->x)), (uint32_t)(HP(v->y + v->h) - HP(v->y))}};
         u->area[0] = (float)area[k].offset.x; u->area[1] = (float)area[k].offset.y;
         u->area[2] = u->area[0] + (float)area[k].extent.width; u->area[3] = u->area[1] + (float)area[k].extent.height;
         u->rt[0] = (float)w; u->rt[1] = (float)h; u->rt[2] = 1.0f / (float)w; u->rt[3] = 1.0f / (float)h;
@@ -2674,7 +2725,7 @@ static void clear_impl(uint32_t flags) {
     if (x1 >= cur_rt->w) x1 = cur_rt->w - 1;
     if (y1 >= cur_rt->h) y1 = cur_rt->h - 1;
     if (x1 < x0 || y1 < y0) return;
-    VkClearRect rect = {{{x0 * g_scale, y0 * g_scale}, {(uint32_t)((x1 - x0 + 1) * g_scale), (uint32_t)((y1 - y0 + 1) * g_scale)}}, 0, 1};
+    VkClearRect rect = {{{HP(x0), HP(y0)}, {(uint32_t)(HP(x1 + 1) - HP(x0)), (uint32_t)(HP(y1 + 1) - HP(y0))}}, 0, 1};
     VkClearAttachment ca[2];
     int n = 0;
     if (flags & 0xF0) {
@@ -2954,6 +3005,85 @@ static Img *downsample(VkCommandBuffer cb, Surface *s, int dw, int dh, int *cw, 
     return src;
 }
 
+/* The whole picture's last passes: src (w x h) -> dw x dh, upscaled (easu.frag or nis.frag, RC_UPSCALE) and through
+ * picture.frag. Returns an image of dw x dh in TRANSFER_SRC, or src when there is nothing to do or a step failed. */
+static int pic_img(Img *im, int *iw, int *ih, int w, int h) {
+    if (im->img && *iw == w && *ih == h) return 1;
+    img_destroy_later(im);
+    memset(im, 0, sizeof *im);
+    *iw = *ih = 0;
+    if (!img_create(im, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+    *iw = w; *ih = h;
+    return 1;
+}
+static int nis_lut(VkCommandBuffer cb, Frame *f, Img *lut) {   /* nis.h's two filter tables, 4 x 64 texels */
+    VkDeviceSize o;
+    float *p = ring_alloc(&f->stage, 64 * 64, 16, &o);
+    if (!p || !img_create(lut, 4, 64, 1, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+    for (int i = 0; i < 64; i++) { memcpy(p + i * 16, kNisCoefScale[i], 32); memcpy(p + i * 16 + 8, kNisCoefUsm[i], 32); }
+    barrier(cb, lut, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy rg = {o, 4, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {4, 64, 1}};
+    vkCmdCopyBufferToImage(cb, f->stage.buf, lut->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    barrier(cb, lut, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return 1;
+}
+static int pic_run(VkCommandBuffer cb, Frame *f, VkPipeline pipe, Img *src, VkImageView lut, Img *dst, int w, int h, const float k[12]) {
+    VkDeviceSize uoff;
+    FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &uoff);
+    if (!u) return 0;
+    float ub[20] = {0};
+    memcpy(ub, k, 12 * sizeof(float));
+    float *rt = pipe == pic_nis ? ub + 12 : ub + 8;   /* nis.frag has one more vec4 of constants */
+    rt[0] = (float)w; rt[1] = (float)h; rt[2] = 1.f / (float)w; rt[3] = 1.f / (float)h;
+    memcpy(u, ub, sizeof ub);
+    barrier(cb, src, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkDescriptorImageInfo t[3] = {{fx_linear, src->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                  {blit_sampler, lut ? lut : src->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                  {blit_sampler, lut ? lut : src->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkRect2D area = {{0, 0}, {(uint32_t)w, (uint32_t)h}};
+    return fx_pass(pipe, dst->view, w, h, area, uoff, t);
+}
+static Img *picture_pass(VkCommandBuffer cb, Frame *f, Img *src, int w, int h, int dw, int dh, int *cw, int *ch) {
+    static Img big, fin, lut;
+    static int bw, bh, fw, fh, failed, said = -1;
+    *cw = w; *ch = h;
+    if (pic_gen != g_set_gen) picture_read();
+    int up = up_ratio > 0 && (float)dh > (float)h * 1.02f, look = pic_pp[0] > 0 || pic_pp[2] > 0 || pic_pp[5] != 0 || pic_pp[6] != 0 || pic_pp[7] > 0;
+    if (failed || (!up && !look) || dw < 16 || dh < 16) return src;
+    end_rendering();
+    if (!fx_pl && !fx_init()) { failed = 1; return src; }
+    if (!pic_last) {
+        pic_last = fx_pipeline(VK_FORMAT_R8G8B8A8_UNORM, spv_picture_frag, sizeof spv_picture_frag);
+        pic_easu = fx_pipeline(VK_FORMAT_R8G8B8A8_UNORM, spv_easu_frag, sizeof spv_easu_frag);
+        pic_nis = fx_pipeline(VK_FORMAT_R8G8B8A8_UNORM, spv_nis_frag, sizeof spv_nis_frag);
+        if (!pic_last || !pic_easu || !pic_nis) { failed = 1; LOG("[gpu] picture filters unavailable\n"); return src; }
+    }
+    if (!pic_img(&fin, &fw, &fh, dw, dh)) { failed = 1; return src; }
+    float k[12] = {0};
+    Img *in = src;
+    if (up) {
+        if (!pic_img(&big, &bw, &bh, dw, dh) || (up_nis && !lut.img && !nis_lut(cb, f, &lut))) { failed = 1; return src; }
+        if (up_nis) nis_config(0.4f + 0.4f * pic_pp[0], k);   /* 0.4 with sharpening off, up to 0.8 (NVIDIA's default: 0.5) */
+        if (!pic_run(cb, f, up_nis ? pic_nis : pic_easu, src, up_nis ? lut.view : 0, &big, dw, dh, k)) return src;
+        in = &big;
+    }
+    if (said != (up ? 1 + up_nis : 0)) {
+        said = up ? 1 + up_nis : 0;
+        LOG("[gpu] picture: %s, %dx%d shown at %dx%d\n", !up ? "filters only" : up_nis ? "NIS" : "FSR 1", w, h, dw, dh);
+    }
+    memcpy(k, pic_pp, sizeof pic_pp);
+    k[1] = up ? 1.f + (float)up_nis : 0.f;
+    k[8] = k[9] = k[10] = k[11] = 0;
+    if (!pic_run(cb, f, pic_last, in, 0, &fin, dw, dh, k)) return src;
+    barrier(cb, &fin, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    *cw = dw; *ch = dh;
+    return &fin;
+}
+
 /* PVIDEO overlay (XMV movies): the YUY2 frame the guest queued, converted on the CPU and blitted over the presented
  * surface at the overlay's output rectangle (guest pixels, scaled to the surface's host size). */
 static Img ov_img;
@@ -3045,7 +3175,8 @@ static void submit_and_present(Surface *s) {
                 stretch = e && !strcmp(e, "stretch");
                 bars = e && !strcmp(e, "bars");
             }
-            float sa = (float)s->w / s->h * (rc_widescreen() ? 4.0f / 3.0f : 1.0f), wa = (float)sc_ext.width / sc_ext.height;
+            /* a 720 pixel wide surface covers the same screen as a 640 one (narrower pixels) */
+            float sa = (float)(s->w == 720 ? 640 : s->w) / s->h * (rc_widescreen() ? 4.0f / 3.0f : 1.0f), wa = (float)sc_ext.width / sc_ext.height;
             {   /* fill the window: the next frames are rendered for its shape (g_wide_kx / ky) */
                 float base = rc_widescreen() ? 16.f / 9.f : 4.f / 3.f, kx = 1.f, ky = 1.f;
                 if (!stretch && !bars && sc_ext.width && sc_ext.height) {
@@ -3062,7 +3193,10 @@ static void submit_and_present(Surface *s) {
             else if (wa > sa) dw = (int)(dh * sa + 0.5f); else dh = (int)(dw / sa + 0.5f);
             int dx = ((int)sc_ext.width - dw) / 2, dy = ((int)sc_ext.height - dh) / 2;
             int cw, ch;
-            VkImage src = gamma_pass(cb, f, downsample(cb, s, dw, dh, &cw, &ch), cw, ch)->img;
+            pic_lines = dh;
+            Img *pic = gamma_pass(cb, f, downsample(cb, s, dw, dh, &cw, &ch), cw, ch), *shown = picture_pass(cb, f, pic, cw, ch, dw, dh, &cw, &ch);
+            barrier(cb, shown, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkImage src = shown->img;
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
             vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc_img[img],
@@ -3170,7 +3304,7 @@ static void submit_and_present(Surface *s) {
 
 /* the in-game menu changed the render scale: drop every surface, the next frame makes them again (the game redraws
  * all of them each frame). Called right after a submit, so the new command buffer uses none of them yet. */
-static void scale_apply(void) {
+static void scale_apply(float want) {
     vkDeviceWaitIdle(dev);
     for (int i = 0; i < n_rts; i++) img_destroy_later(&rts[i].color);
     for (int i = 0; i < n_zss; i++) {
@@ -3182,9 +3316,8 @@ static void scale_apply(void) {
     n_rts = n_zss = 0;
     cur_rt = r_rt = fx_rt = last_present = last_fb = NULL;
     cur_zs = r_zs = fx_zs = NULL;
-    LOG("[gpu] render scale %d -> %d\n", g_scale, g_scale_req);
-    g_scale = g_scale_req;
-    g_scale_req = 0;
+    LOG("[gpu] render scale %.3f -> %.3f\n", (double)g_scale, (double)want);
+    g_scale = want;
 }
 
 static double st_busy[2]; static uint32_t st_busy_n[2];
@@ -3200,6 +3333,7 @@ static void flip_impl(uint32_t addr) {
     }
 #endif
     frame_no++;
+    rc_setseq(frame_no);
     g_cap_shoot = 0;
     {   /* RC_CAPTURE=N: the F9 capture at frame N (scripted) */
         static int at = -1;
@@ -3262,8 +3396,14 @@ static void flip_impl(uint32_t addr) {
     fx_rt = NULL; fx_zs = NULL;
     fx_nviews = fx_done = fx_hud = 0;
     submit_and_present(s);
-    if (g_scale_req && g_scale_req != g_scale) scale_apply();
-    g_scale_req = 0;
+    if (g_scale_req) { scale_user = (float)g_scale_req; g_scale_req = 0; }
+    {
+        static float seen; static int held;   /* a window being resized: wait until its size holds for 8 frames */
+        float want = scale_wanted();
+        held = want == seen ? held + 1 : 0;
+        seen = want;
+        if (want != g_scale && (held >= 8 || !up_ratio)) scale_apply(want);
+    }
     {   /* worst frame time (flip to flip) and frames over 25 ms since the last log line: stutter */
         static uint64_t last;
         uint64_t now = sched_now_100ns();

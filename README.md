@@ -120,7 +120,12 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | VSync | On or off |
 | Brightness | 50 to 150 % |
 | Volume | 0 to 100 % (default 70 %) |
+| Quality | Low, Medium, High or Ultra set upscaling, resolution, filtering, FXAA and ambient occlusion together |
+| Graphics card | Automatic, or one of the PC's cards (launcher) |
 | Render resolution | 1x to 8x the Xbox's 480 lines |
+| Upscaling | AMD FSR 1 or NVIDIA Image Scaling, each at Quality, Balanced or Performance: draws fewer pixels and enlarges them, for slower cards. Works on any card |
+| Sharpening, CRT look | Picture filters |
+| Contrast, colour strength, colour mood | -30 % to +30 %; moods Warm, Cold, Grim and Vivid |
 | Anti-aliasing | FXAA |
 | Texture filtering | Off, 2x to 16x anisotropic |
 | Lighting | Ambient occlusion, specular highlights, bump mapping |

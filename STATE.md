@@ -340,3 +340,18 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
 - PRO after the cockpit scene (Kaminoan in front of the round training tunnels): floor, wall and console pieces lose
   their light and go black for single frames, different pieces each frame. NOT the pack: also with RC_HDTEX unset
   (frames 4200 / 4201 in one run: 0.0% / 6.7% black pixels). Cause not found.
+
+## Graphics settings from Project Gauntlet (started 2026-12-16)
+Plan agreed with the user: batch 1 filters, 2 MSAA / enhanced lighting / fog / HDR / field of view, 3 FSR 3 / DLSS / frame
+generation / motion blur / Reflex (needs motion vectors), 4 ray and path tracing, materials, water. Then HD movies (8 XMV
+files in game/Movies, not Bink). Fix the Kamino flicker before batch 2.
+- Batch 1 DONE: RC_UPSCALE (1-3 FSR 1, 8-10 NIS, Gauntlet's numbers), RC_SHARPEN, RC_CRT, RC_CONTRAST, RC_COLOR, RC_MOOD,
+  RC_GPU=<part of the name>, Quality presets. gpu_vulkan.c picture_read / scale_wanted / picture_pass; shaders easu, nis,
+  picture.frag. The passes cover the whole picture, HUD included, at the size shown.
+- g_scale is a float now: guest to host pixels only through HP(). Upscaling draws (lines shown / ratio); RC_SCALE is ignored.
+- menu.c: choices[] = a row that is a list of values for one variable; rc_setting() changes the environment, saves and
+  bumps g_set_gen, readers compare it. The launcher (ui.cpp g_graphics, g_picture, kPresets) has the same lists.
+- RC_SETSEQ=<frame>:<key>=<value>,... changes settings during a run (debug), RC_SHOTOUT=1 shoots the window's picture.
+- Fixed: the 720x480 surface was shown 2:1 (12.5% too wide, thin bars in a 16:9 window); 720 now counts as 640.
+- Tested: YYY_01B with every setting in one run, GEO_01A menu and settings.ini; 60 fps, no fatals. RC_GPU with a second
+  card: not tested (one card here).

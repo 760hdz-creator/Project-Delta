@@ -20,6 +20,9 @@
 #include <string.h>
 #include "rt.h"
 #include "font8x8_basic.h"
+#ifndef _WIN32
+#define _strdup strdup
+#endif
 
 enum { MK_UP = 1, MK_DOWN, MK_LEFT, MK_RIGHT, MK_OK, MK_BACK };
 
@@ -105,6 +108,35 @@ static void ini_set(const char *key, const char *val) {
     fclose(f);
 }
 
+/* A setting the runtime reads from its environment variable: changed here, saved, and read again by whoever watches
+ * g_set_gen (gpu_vulkan.c picture_read). "" = the default. */
+volatile int g_set_gen;
+static void env_set(const char *key, const char *val) {
+#ifdef _WIN32
+    _putenv_s(key, val);   /* "" removes it */
+#else
+    if (*val) setenv(key, val, 1); else unsetenv(key);
+#endif
+    g_set_gen++;
+}
+static void rc_setting(const char *key, const char *val) { env_set(key, val); ini_set(key, val); }
+/* RC_SETSEQ=<frame>:<key>=<value>,... (debug): the same change at a frame, not saved. Several settings compared in one run. */
+void rc_setseq(uint32_t frame) {
+    static const char *p;
+    static int init;
+    if (!init) { init = 1; p = getenv("RC_SETSEQ"); if (p) p = _strdup(p); }
+    while (p && *p) {
+        char key[32], val[32] = "";
+        unsigned at = 0;
+        if (sscanf(p, "%u:%31[^=]=%31[^,]", &at, key, val) < 2) { p = NULL; return; }
+        if (frame < at) return;
+        env_set(key, val);
+        LOG("[set] frame %u: %s=%s\n", frame, key, val);
+        p = strchr(p, ',');
+        if (p) p++;
+    }
+}
+
 /* ------------------------------------------------------------------ drawing */
 static uint8_t *px;
 static int pw, ph, sc;   /* panel size, font scale */
@@ -129,7 +161,38 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_BRIGHT, IT_VOLUME, IT_INVX, IT_INVY, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO, IT_HD, IT_QUIT, IT_COUNT };
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO,
+       IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HD, IT_QUIT, IT_COUNT };
+/* rows that are only a list of values for one variable; the launcher (installer/ui.cpp) has the same lists */
+typedef struct { int it; const char *label, *key; int n, def; const char *name[8], *val[8]; } Choice;
+static const Choice choices[] = {
+    {IT_UPSCALE, "Upscaling", "RC_UPSCALE", 7, 0, {"Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Perform.", "NIS Quality", "NIS Balanced", "NIS Perform."},
+     {"", "1", "2", "3", "8", "9", "10"}},
+    {IT_SHARPEN, "Sharpening", "RC_SHARPEN", 4, 0, {"Off", "Low", "Medium", "High"}, {"", "30", "60", "100"}},
+    {IT_CRT, "CRT look", "RC_CRT", 2, 0, {"Off", "On"}, {"", "1"}},
+    {IT_CONTRAST, "Contrast", "RC_CONTRAST", 7, 3, {"-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%"}, {"-30", "-20", "-10", "", "10", "20", "30"}},
+    {IT_COLOR, "Colour strength", "RC_COLOR", 7, 3, {"-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%"}, {"-30", "-20", "-10", "", "10", "20", "30"}},
+    {IT_MOOD, "Colour mood", "RC_MOOD", 5, 0, {"Original", "Warm", "Cold", "Grim", "Vivid"}, {"", "1", "2", "3", "4"}},
+};
+static const Choice *choice_of(int it) {
+    for (size_t i = 0; i < sizeof choices / sizeof *choices; i++) if (choices[i].it == it) return &choices[i];
+    return NULL;
+}
+static int choice_get(const Choice *c) {
+    const char *e = getenv(c->key);
+    for (int i = 0; i < c->n; i++) if (!strcmp(e ? e : "", c->val[i])) return i;
+    return c->def;
+}
+/* Quality: upscaling, render scale, texture filtering, ambient occlusion, FXAA together (the launcher's kPresets) */
+static const struct { const char *name, *upscale; int scale, aniso, ao, fxaa; } presets[4] = {
+    {"Low", "3", 2, 4, 0, 0}, {"Medium", "", 2, 16, 0, 0}, {"High", "", 4, 16, 1, 1}, {"Ultra", "", 6, 16, 1, 1}};
+static int preset_get(void) {
+    const char *u = getenv("RC_UPSCALE");
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(u ? u : "", presets[i].upscale) && gpu_scale() == presets[i].scale && (!gpu_has_aniso() || (int)g_aniso == presets[i].aniso) &&
+            !g_ao == !presets[i].ao && !g_fxaa == !presets[i].fxaa) return i;
+    return 4;
+}
 static int sel, quit_armed;
 
 static int on_x(void) {
@@ -152,6 +215,8 @@ static int item_shown(int i) {
 }
 
 static const char *item_label(int i, char *buf, size_t n) {
+    const Choice *c = choice_of(i);
+    if (c) { snprintf(buf, n, "%-18s < %s >", c->label, c->name[choice_get(c)]); return buf; }
     switch (i) {
     case IT_RESUME: return "Resume";
     case IT_FULLSCREEN: snprintf(buf, n, "Fullscreen         < %s >", plat_fullscreen_get() ? "On " : "Off"); return buf;
@@ -160,7 +225,11 @@ static const char *item_label(int i, char *buf, size_t n) {
     case IT_VOLUME: snprintf(buf, n, "Volume             < %d%% >", dsound_volume()); return buf;
     case IT_INVX: snprintf(buf, n, "Camera left/right  < %s >", on_x() ? "Inverted" : "Normal  "); return buf;
     case IT_INVY: snprintf(buf, n, "Camera up/down     < %s >", on_y() ? "Inverted" : "Normal  "); return buf;
-    case IT_SCALE: snprintf(buf, n, "Supersampling      < %dx >", gpu_scale()); return buf;
+    case IT_QUALITY: { int p = preset_get(); snprintf(buf, n, "Quality            < %s >", p < 4 ? presets[p].name : "Custom"); return buf; }
+    case IT_SCALE:
+        if (choice_get(choice_of(IT_UPSCALE))) return "Supersampling      (upscaling)";
+        snprintf(buf, n, "Supersampling      < %dx >", gpu_scale());
+        return buf;
     case IT_FXAA: snprintf(buf, n, "Anti-aliasing      < %s >", g_fxaa ? "On " : "Off"); return buf;
     case IT_AO: snprintf(buf, n, "Ambient occlusion  < %s >", g_ao ? "On " : "Off"); return buf;
     case IT_ANISO:
@@ -173,9 +242,26 @@ static const char *item_label(int i, char *buf, size_t n) {
     return "";
 }
 
+static void set_int(const char *key, int v, int def) {
+    char val[12];
+    snprintf(val, sizeof val, "%d", v);
+    ini_set(key, v == def ? "" : val);
+}
 /* returns 1 to close the menu */
 static int item_change(int i, int dir) {
+    const Choice *c = choice_of(i);
+    if (c) { rc_setting(c->key, c->val[(choice_get(c) + (dir < 0 ? c->n - 1 : 1)) % c->n]); quit_armed = 0; return 0; }
     switch (i) {
+    case IT_QUALITY: {
+        int p = preset_get();
+        p = p == 4 ? (dir < 0 ? 0 : 1) : (p + (dir < 0 ? 3 : 1)) % 4;
+        rc_setting("RC_UPSCALE", presets[p].upscale);
+        g_scale_req = presets[p].scale; set_int("RC_SCALE", presets[p].scale, 2);
+        if (gpu_has_aniso()) { g_aniso = (float)presets[p].aniso; set_int("RC_ANISO", presets[p].aniso, 16); }
+        g_ao = presets[p].ao; set_int("RC_AO", g_ao, 0);
+        g_fxaa = presets[p].fxaa; set_int("RC_FXAA", g_fxaa, 0);
+        break;
+    }
     case IT_RESUME: return dir == 0;
     case IT_FULLSCREEN:
     {
@@ -211,6 +297,7 @@ static int item_change(int i, int dir) {
     case IT_INVX: g_invert_x = !on_x(); ini_set("RC_INVERTX", g_invert_x ? "1" : ""); break;
     case IT_INVY: g_invert_y = !on_y(); ini_set("RC_INVERTY", g_invert_y ? "1" : ""); break;
     case IT_SCALE: {   /* 1..6, 8 (default 2); shown once the menu closes */
+        if (choice_get(choice_of(IT_UPSCALE))) break;
         int v = gpu_scale(), steps[] = {1, 2, 3, 4, 5, 6, 8}, k = 0;
         while (k < 6 && steps[k] < v) k++;
         v = steps[(k + (dir < 0 ? 6 : 1)) % 7];
@@ -261,7 +348,17 @@ static void draw(void) {
     for (int i = 0; i < IT_COUNT; i++) if (item_shown(i)) vis[nv++] = i;
     int H = gpu_window_height();
     sc = H >= 1400 ? 4 : H >= 900 ? 3 : 2;
-    int cols = 30, line = 14 * sc, pad = 12 * sc;
+    int cols = 37, line = 14 * sc, pad = 12 * sc;
+    static int top;   /* the first row shown: a long list scrolls with the selection */
+    int fit = (H - 2 * pad) / line - 3, at = 0, all = nv;
+    if (fit < 4) fit = 4;
+    if (fit > nv) fit = nv;
+    for (int k = 0; k < nv; k++) if (vis[k] == sel) at = k;
+    if (at < top) top = at;
+    if (at >= top + fit) top = at - fit + 1;
+    if (top > nv - fit) top = nv - fit;
+    if (top < 0) top = 0;
+    nv = fit;
     pw = cols * 8 * sc + 2 * pad;
     ph = (nv + 3) * line + 2 * pad;
     static size_t cap;
@@ -270,9 +367,11 @@ static void draw(void) {
     fill(0, 0, pw, ph, 0xE0601C);                       /* border */
     fill(sc, sc, pw - 2 * sc, ph - 2 * sc, 0x16161A);    /* panel */
     text(pad, pad, "PAUSED", 0xF07828);
+    if (top > 0) text(pw - pad - 4 * 8 * sc, pad, "more", 0x8C8C96);
+    if (top + nv < all) text(pw - pad - 4 * 8 * sc, ph - pad - 8 * sc, "more", 0x8C8C96);
     char buf[64];
     for (int k = 0; k < nv; k++) {
-        int i = vis[k];
+        int i = vis[k + top];
         int y = pad + (k + 2) * line;
         row_item[k] = i; row_y[k] = y; rows = k + 1;
         if (i == sel) fill(pad - 4 * sc, y - 3 * sc, pw - 2 * pad + 8 * sc, 14 * sc, 0x3A2416);
@@ -343,7 +442,7 @@ void menu_run(void) {
             else if (press & (0x2000 | 0x0010 | 0x0020)) k = MK_BACK;   /* B, START, BACK */
         }
         if (k & 0x1000) {   /* a tap: item and action */
-            sel = k >> 4 & 31;
+            sel = k >> 4 & 255;
             k = (k & 15) == 1 ? MK_LEFT : (k & 15) == 2 ? MK_RIGHT : MK_OK;
             if (sel == IT_RESUME || sel == IT_QUIT) k = MK_OK;
             if (sel != IT_QUIT) quit_armed = 0;

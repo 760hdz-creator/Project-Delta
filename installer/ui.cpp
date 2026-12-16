@@ -174,7 +174,26 @@ BOOL CALLBACK MonEnum(HMONITOR m, HDC, LPRECT, LPARAM)
     return g_monLabels.size() < 9;
 }
 const char* kMonValues[9] = {"0", "1", "2", "3", "4", "5", "6", "7", "8"};
-std::vector<ComboDef> g_display, g_graphics;
+std::vector<ComboDef> g_display, g_graphics, g_picture;
+// Quality sets these keys together ("" = default); the in-game menu has the same table (runtime/src/menu.c presets)
+const char* const kPresetKeys[] = {"RC_UPSCALE", "RC_SCALE", "RC_ANISO", "RC_AO", "RC_FXAA"};
+const char* const kPresets[4][5] = {{"3", "", "4", "", ""}, {"", "", "", "", ""}, {"", "4", "", "1", "1"}, {"", "6", "", "1", "1"}};
+// the PC's graphics cards; the game looks for the name (RC_GPU)
+std::vector<std::string> g_gpuNames;
+void FindGpus()
+{
+    IDXGIFactory1* f = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return;
+    IDXGIAdapter1* a = nullptr;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 d{};
+        a->GetDesc1(&d);
+        a->Release();
+        const std::string n = core::Utf8(d.Description);
+        if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && std::find(g_gpuNames.begin(), g_gpuNames.end(), n) == g_gpuNames.end()) g_gpuNames.push_back(n);
+    }
+    f->Release();
+}
 void InitSettings()
 {
     EnumDisplayMonitors(nullptr, nullptr, MonEnum, 0);
@@ -197,12 +216,30 @@ void InitSettings()
         {"RC_FPS", "Frame Rate Cap", "The game was made for 60 frames per second; 30 halves the GPU load.",
          {{"60 FPS (default)", ""}, {"30 FPS", "30"}}},
     };
+    FindGpus();
+    std::vector<Choice> gpus = {{"Automatic (default)", ""}};
+    for (const std::string& n : g_gpuNames) gpus.push_back({n.c_str(), n.c_str()});
     g_graphics = {
+        {"@QUALITY", "Quality", "Sets upscaling, resolution, filtering, FXAA and ambient occlusion together.",
+         {{"Low", "0"}, {"Medium (default)", "1"}, {"High", "2"}, {"Ultra", "3"}, {"Custom", ""}}},
+        {"RC_GPU", "Graphics Card", "The card that draws the game.", gpus},
+        {"RC_UPSCALE", "Upscaling", "Draws fewer pixels and enlarges them: faster on slow cards. Replaces the render resolution.",
+         {{"Off (default)", ""}, {"AMD FSR 1  Quality", "1"}, {"AMD FSR 1  Balanced", "2"}, {"AMD FSR 1  Performance", "3"},
+          {"NVIDIA NIS  Quality", "8"}, {"NVIDIA NIS  Balanced", "9"}, {"NVIDIA NIS  Performance", "10"}}},
         {"RC_SCALE", "Render Resolution", "Internal resolution over the Xbox's 480 lines. Higher is sharper, and costs GPU time.",
          {{"2x  960 lines (default)", ""}, {"1x  480 lines (original)", "1"}, {"3x  1440 lines", "3"}, {"4x  1920 lines", "4"},
           {"6x  2880 lines", "6"}, {"8x  3840 lines", "8"}}},
         {"RC_ANISO", "Texture Filtering", "Anisotropic filtering keeps floors and walls sharp at an angle.",
          {{"16x anisotropic (default)", ""}, {"8x", "8"}, {"4x", "4"}, {"2x", "2"}, {"Off (bilinear)", "0"}}},
+    };
+    const std::vector<Choice> percent = {{"-30%", "-30"}, {"-20%", "-20"}, {"-10%", "-10"}, {"0 (default)", ""}, {"+10%", "10"}, {"+20%", "20"}, {"+30%", "30"}};
+    g_picture = {
+        {"RC_SHARPEN", "Sharpening", "A crisper picture. With upscaling on, it sets how strongly that sharpens.",
+         {{"Off (default)", ""}, {"Low", "30"}, {"Medium", "60"}, {"High", "100"}}},
+        {"RC_MOOD", "Colour Mood", "The look of the whole picture.",
+         {{"Original (default)", ""}, {"Warm", "1"}, {"Cold", "2"}, {"Grim", "3"}, {"Vivid", "4"}}},
+        {"RC_CONTRAST", "Contrast", "The difference between light and dark.", percent},
+        {"RC_COLOR", "Colour Strength", "Paler or stronger colours.", percent},
     };
 }
 std::string Ini(const char* key) { return core::IniGet(SettingsDir(), key); }
@@ -383,10 +420,17 @@ void SettingCard(const ComboDef& d, float w)
     const float h = S(104);
     dl->AddRectFilled(p, V(p.x + w, p.y + h), kCard, S(6));
     dl->AddRect(p, V(p.x + w, p.y + h), Cyan(0.22f), S(6));
-    const std::string cur = Ini(d.key);
+    const bool quality = !strcmp(d.key, "@QUALITY");
+    const std::string cur = quality ? "" : Ini(d.key);
     int sel = 0;
     for (size_t i = 0; i < d.c.size(); i++)
         if (cur == d.c[i].value) sel = int(i);
+    if (quality)   // the preset whose five values are all set, else Custom (the last entry)
+        for (int q = 0; q < 4; q++) {
+            bool same = true;
+            for (int k = 0; k < 5; k++) same = same && Ini(kPresetKeys[k]) == kPresets[q][k];
+            if (same) sel = q;
+        }
     Text(dl, g_fDisplay, V(p.x + S(12), p.y + S(10)), kText, d.title, S(0.6f));
     const char* shown = d.c[sel].label;
     std::string tag = shown;
@@ -399,7 +443,9 @@ void SettingCard(const ComboDef& d, float w)
     if (ImGui::BeginCombo("##c", shown)) {
         for (size_t i = 0; i < d.c.size(); i++)
             if (ImGui::Selectable(d.c[i].label, int(i) == sel)) {
-                SetIni(d.key, d.c[i].value);
+                if (!quality) SetIni(d.key, d.c[i].value);
+                else if (i < 4)
+                    for (int k = 0; k < 5; k++) SetIni(kPresetKeys[k], kPresets[i][k]);
                 AddLog(std::string(d.title) + ": " + d.c[i].label, Cyan(0.8f));
                 Play(g_sBlip);
             }
@@ -407,8 +453,8 @@ void SettingCard(const ComboDef& d, float w)
     }
     if (ImGui::IsItemHovered()) g_overInteractive = true;
     ImGui::PopID();
-    ImGui::PushTextWrapPos(p.x + w - S(12));
     ImGui::SetCursorScreenPos(V(p.x + S(12), p.y + S(68)));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w - S(24));   // window coordinates, not the screen's
     ImGui::PushFont(g_fUiSm);
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
     ImGui::TextWrapped("%s", d.desc);
@@ -1024,6 +1070,12 @@ void DisplayTab(ImVec2 a, ImVec2 b)
         IniSwitch("g_bump", "Bump mapping", "RC_BUMPSCALE", "0", true, w);
     });
     y += S(40) + 3 * S(31) + S(8) + S(12);
+    Text(ImGui::GetWindowDrawList(), g_fMonoSm, V(a.x + S(14), y), kMuted, "PICTURE", S(1.0f));
+    y += S(20);
+    Grid(ca, b, g_picture, y, colW);
+    ImGui::SetCursorScreenPos(V(a.x + S(14), y));
+    SwitchCard("Filters", colW, 1, [](float w) { IniSwitch("g_crt", "CRT look (scanlines)", "RC_CRT", "1", false, w); });
+    y += S(40) + S(31) + S(8) + S(12);
     ImGui::SetCursorScreenPos(V(a.x + S(14), y));
     ImGui::PushFont(g_fUiSm);
     ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
