@@ -147,6 +147,9 @@ def main():
         src = os.path.join(KIT, "sdl3", f)
         if os.path.exists(src):
             retry("Could not replace " + f, lambda: shutil.copy2(src, os.path.join(root, f)))
+    fsr = os.path.join(KIT, "fsr3", "amd_fidelityfx_vk.dll")   # AMD FSR 3 (runtime/src/fx_up.h); without it, FSR 1
+    if os.path.exists(fsr):
+        retry("Could not replace amd_fidelityfx_vk.dll", lambda: shutil.copy2(fsr, os.path.join(root, "amd_fidelityfx_vk.dll")))
     os.makedirs(os.path.join(root, "out"), exist_ok=True)   # saves (out/hdd) and the log live here
     with open(ready, "w") as f:
         f.write(a.version + "\n")

@@ -161,17 +161,22 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_MSAA, IT_FXAA, IT_AO, IT_FX, IT_FOG, IT_ANISO,
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FG, IT_REFLEX, IT_MSAA, IT_FXAA, IT_AO, IT_FX, IT_FOG, IT_BLUR, IT_ANISO,
        IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HDR, IT_HDRWHITE, IT_HDRHL, IT_HD, IT_QUIT, IT_COUNT };
 /* rows that are only a list of values for one variable; the launcher (installer/ui.cpp) has the same lists */
-typedef struct { int it; const char *label, *key; int n, def; const char *name[8], *val[8]; } Choice;
+typedef struct { int it; const char *label, *key; int n, def; const char *name[16], *val[16]; } Choice;
 static const Choice choices[] = {
     {IT_FOV, "Field of view", "RC_FOV", 6, 0, {"Original", "100", "105", "110", "115", "120"}, {"", "100", "105", "110", "115", "120"}},
-    {IT_UPSCALE, "Upscaling", "RC_UPSCALE", 7, 0, {"Off", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Perform.", "NIS Quality", "NIS Balanced", "NIS Perform."},
-     {"", "1", "2", "3", "8", "9", "10"}},
+    {IT_UPSCALE, "Upscaling", "RC_UPSCALE", 16, 0,
+     {"Off", "FSR 3 Native", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Perform.", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Perform.", "DLSS Ultra",
+      "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Perform.", "NIS Quality", "NIS Balanced", "NIS Perform."},
+     {"", "4", "5", "6", "7", "11", "12", "13", "14", "15", "1", "2", "3", "8", "9", "10"}},
+    {IT_FG, "Frame generation", "RC_FG", 3, 0, {"Off", "AMD FSR 3", "NVIDIA DLSS"}, {"", "1", "4"}},
+    {IT_REFLEX, "NVIDIA Reflex", "RC_REFLEX", 3, 0, {"Off", "On", "On + Boost"}, {"", "1", "2"}},
     {IT_MSAA, "MSAA", "RC_MSAA", 4, 0, {"Off", "2x", "4x", "8x"}, {"", "2", "4", "8"}},
     {IT_FX, "Lighting", "RC_FX", 2, 0, {"Original", "Enhanced"}, {"", "1"}},
     {IT_FOG, "Fog", "RC_FOG", 3, 0, {"Original", "Light", "Strong"}, {"", "1", "2"}},
+    {IT_BLUR, "Motion blur", "RC_BLUR", 3, 0, {"Off", "Light", "Strong"}, {"", "1", "2"}},
     {IT_SHARPEN, "Sharpening", "RC_SHARPEN", 4, 0, {"Off", "Low", "Medium", "High"}, {"", "30", "60", "100"}},
     {IT_CRT, "CRT look", "RC_CRT", 2, 0, {"Off", "On"}, {"", "1"}},
     {IT_CONTRAST, "Contrast", "RC_CONTRAST", 7, 3, {"-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%"}, {"-30", "-20", "-10", "", "10", "20", "30"}},
@@ -189,6 +194,19 @@ static int choice_get(const Choice *c) {
     const char *e = getenv(c->key);
     for (int i = 0; i < c->n; i++) if (!strcmp(e ? e : "", c->val[i])) return i;
     return c->def;
+}
+extern int gpu_can(int what);   /* gpu_vulkan.c */
+/* entries this PC has no card or files for are passed over */
+static int choice_works(const Choice *c, int i) {
+    int v = atoi(c->val[i]);
+    if (c->it == IT_UPSCALE) return v >= 11 ? gpu_can(1) : v >= 4 && v <= 7 ? gpu_can(0) : 1;
+    if (c->it == IT_FG) return v == 4 ? gpu_can(4) : v == 1 ? gpu_can(0) : 1;
+    return 1;
+}
+static void choice_step(const Choice *c, int dir) {
+    int i = choice_get(c);
+    do i = (i + (dir < 0 ? c->n - 1 : 1)) % c->n; while (i && !choice_works(c, i));
+    rc_setting(c->key, c->val[i]);
 }
 /* Quality: upscaling, render scale, texture filtering, ambient occlusion, FXAA together (the launcher's kPresets) */
 static const struct { const char *name, *upscale; int scale, aniso, ao, fxaa; } presets[4] = {
@@ -218,11 +236,18 @@ static int item_shown(int i) {
 #endif
     if (i == IT_HD) return hdtex_enabled();
     if (i == IT_ANISO) return gpu_has_aniso();
+    if (i == IT_REFLEX) return gpu_can(2);
+#ifndef _WIN32
+    if (i == IT_FG) return 0;
+#endif
     return 1;
 }
 
 static const char *item_label(int i, char *buf, size_t n) {
     const Choice *c = choice_of(i);
+    if (i == IT_FG && !gpu_can(3)) return "Frame generation   (100+ Hz, no HDR)";
+    if (i == IT_MSAA && gpu_can(5)) return "MSAA               (upscaling)";
+    if (i == IT_FXAA && gpu_can(5)) return "FXAA               (upscaling)";
     if (c) { snprintf(buf, n, "%-18s < %s >", c->label, c->name[choice_get(c)]); return buf; }
     switch (i) {
     case IT_RESUME: return "Resume";
@@ -257,7 +282,8 @@ static void set_int(const char *key, int v, int def) {
 /* returns 1 to close the menu */
 static int item_change(int i, int dir) {
     const Choice *c = choice_of(i);
-    if (c) { rc_setting(c->key, c->val[(choice_get(c) + (dir < 0 ? c->n - 1 : 1)) % c->n]); quit_armed = 0; return 0; }
+    if ((i == IT_FG && !gpu_can(3)) || ((i == IT_MSAA || i == IT_FXAA) && gpu_can(5))) return 0;
+    if (c) { choice_step(c, dir); quit_armed = 0; return 0; }
     switch (i) {
     case IT_QUALITY: {
         int p = preset_get();

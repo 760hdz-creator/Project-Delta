@@ -123,7 +123,10 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Quality | Low, Medium, High or Ultra set upscaling, resolution, filtering, FXAA and ambient occlusion together |
 | Graphics card | Automatic, or one of the PC's cards (launcher) |
 | Render resolution | 1x to 8x the Xbox's 480 lines |
-| Upscaling | AMD FSR 1 or NVIDIA Image Scaling, each at Quality, Balanced or Performance: draws fewer pixels and enlarges them, for slower cards. Works on any card |
+| Upscaling | AMD FSR 3 (any card) or NVIDIA DLSS and DLAA (RTX cards): the smoothest edges, and faster than full resolution. They replace MSAA and FXAA. Or AMD FSR 1 and NVIDIA Image Scaling, for slower cards |
+| Frame generation | AMD FSR 3 (any card) or NVIDIA DLSS (RTX 40 and newer): a made-up frame between every two real ones, so 60 looks like 120. Needs a screen of 100 Hz or more; off in HDR. NVIDIA's works only while the game window is active, needs a restart of the game, and is not confirmed to work yet |
+| NVIDIA Reflex | Off, On, or On + Boost: less delay between buttons and picture when the card is the limit |
+| Motion blur | Off, Light or Strong |
 | Sharpening, CRT look | Picture filters |
 | Contrast, colour strength, colour mood | -30 % to +30 %; moods Warm, Cold, Grim and Vivid |
 | Anti-aliasing | MSAA 2x, 4x or 8x; FXAA |
@@ -135,6 +138,10 @@ on your PC, then starts it, checks for updates, verifies the install and repairs
 | Controls | Invert up / down, invert left / right; second controller; button icons |
 
 The same settings are in `settings.ini` in the install folder, and most of them in the in-game pause menu.
+
+DLSS, DLSS frame generation and Reflex use NVIDIA's own files. They are not part of Project Delta: the launcher asks, then
+downloads them from NVIDIA's GitHub (about 36 MB) into the `nvidia` folder next to the game. NVIDIA's licence applies to
+them. Without these files the game uses AMD FSR 3 instead.
 
 ## Texture pack
 
@@ -263,5 +270,10 @@ trademark of Microsoft.
 - **Screenshots** in `docs/images/` were taken with this project running the author's own copy of the game. They're
   only here to show progress.
 - **The icon** is original artwork made for this project.
+- **Graphics libraries:** [AMD FidelityFX](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) (FSR 1, and FSR 3 1.1.4
+  with AMD's signed library in the Windows package), copyright Advanced Micro Devices, MIT license.
+  [NVIDIA Image Scaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling) and the
+  [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline) headers, copyright NVIDIA Corporation, MIT license. DLSS and
+  Reflex are NVIDIA's own software under NVIDIA's license: they are not in this repository or its packages.
 - **Rights holders:** if you have a concern, please open an issue or contact the maintainer, and it will be handled
   quickly.

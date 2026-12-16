@@ -4,10 +4,11 @@ usage: python -I tools/package.py
 Holds only our build kit (files from SHIP that git tracks or would track: `git ls-files --cached --others
 --exclude-standard`, so ignored files never get in) + third party: the embedded CPython (python.org), the capstone
 Python package (BSD, from this PC's site-packages, same version the dev lift uses), the vendored Vulkan-Headers +
-volk and SDL3.dll + SDL_GameControllerDB (controllers, runtime/src/pad_sdl.c). No game code or data: the player's PC
+volk, SDL3.dll + SDL_GameControllerDB (controllers, runtime/src/pad_sdl.c) and AMD's signed FSR 3 library. No game code or data: the player's PC
 lifts and builds the game from their own disc (tools/rc_build.py). Aborts if anything matching FORBIDDEN is staged.
 """
 import fnmatch
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -24,10 +25,12 @@ SDL_VER = "3.4.18"
 SDL_URL = f"https://github.com/libsdl-org/SDL/releases/download/release-{SDL_VER}/SDL3-{SDL_VER}-win32-x64.zip"
 GCDB_REV = "4e87e3c6c2574f49e1cdf8526b6f829b61e5ccb3"   # SDL_GameControllerDB, pinned (as in the sibling recomps)
 GCDB_URL = f"https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/{GCDB_REV}/"
+FSR_URL = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/v1.1.4/PrebuiltSignedDLL/amd_fidelityfx_vk.dll"   # signed by AMD, MIT
+FSR_SHA = "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78"
 CAPSTONE_VER = "5.0.7"   # the dev lift's version: a different decoder could change the lifted code
 SHIP = ["VERSION", "recomp/lift.py", "recomp/hle.txt", "recomp/hooks.txt", "recomp/seeds_extra.txt",
         "recomp/include/*", "runtime/src/*", "runtime/delta.rc", "runtime/res/app.ico", "third_party/vulkan/*",
-        "tools/rc_build.py", "tools/texpack.py", "tools/build.py", "tools/bootstrap.py", "tools/extract_xiso.py", "tools/xbedis.py"]
+        "tools/rc_build.py", "tools/texpack.py", "tools/nvget.py", "tools/build.py", "tools/bootstrap.py", "tools/extract_xiso.py", "tools/xbedis.py"]
 SKIP = ["runtime/src/linux/*"]   # Windows kit only
 FORBIDDEN = ["*.xbe", "*.iso", "*.rar", "*.bik", "*.xbx", "*.pdb", "game/*", "assets/*", "extracted/*", "out/*",
              "*/lifted/*", "lifted/*", "toolchain/*", "build/*", "*.o", "*.exe.new"]
@@ -85,6 +88,17 @@ def main():
     shutil.copy2(cached(GCDB_URL + "gamecontrollerdb.txt", f"gcdb-{GCDB_REV}-gamecontrollerdb.txt"),
                  out / "sdl3" / "gamecontrollerdb.txt")
     shutil.copy2(cached(GCDB_URL + "LICENSE", f"gcdb-{GCDB_REV}-LICENSE"), lic_dir / "SDL_GameControllerDB_LICENSE.txt")
+    # AMD FSR 3 (upscaling and frame generation, runtime/src/fx_up.h, fx_fg.h): rc_build.py copies it next to delta.exe
+    fsr = cached(FSR_URL, "amd_fidelityfx_vk-1.1.4.dll")
+    if hashlib.sha256(fsr.read_bytes()).hexdigest() != FSR_SHA:
+        sys.exit(f"{fsr} is not the expected file")
+    (out / "fsr3").mkdir()
+    shutil.copy2(fsr, out / "fsr3" / "amd_fidelityfx_vk.dll")
+    shutil.copy2(ROOT / "runtime" / "src" / "ffx" / "LICENSE.txt", lic_dir / "FidelityFX_LICENSE.txt")
+    shutil.copy2(ROOT / "runtime" / "src" / "nis_LICENSE.txt", lic_dir / "NVIDIA_ImageScaling_LICENSE.txt")
+    # The Streamline headers (MIT). NVIDIA's files themselves are not packaged: tools/nvget.py fetches them from NVIDIA on
+    # the player's PC.
+    shutil.copy2(ROOT / "runtime" / "src" / "sl" / "LICENSE.txt", lic_dir / "NVIDIA_Streamline_LICENSE.txt")
     # xxHash (BSD-2-Clause): the license is the header comment of runtime/src/xxhash.h
     head = (ROOT / "runtime" / "src" / "xxhash.h").read_text(encoding="utf-8", errors="replace").split("*/")[0] + "*/\n"
     (lic_dir / "xxhash_LICENSE.txt").write_text(head, encoding="utf-8")

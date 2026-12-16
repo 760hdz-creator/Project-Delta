@@ -38,6 +38,9 @@ bool Play(const std::wstring& dir);          // starts delta.exe (does not wait)
 int Uninstall(const std::wstring& dir);      // asks first; keeps out\ (saves)
 // tools\texpack.py: the SWRC Reskin-Remaster pack (.7z or folder) -> <dir>\texturepacks\reskin (RC_HDTEX folder)
 bool ImportPack(const std::wstring& dir, const std::wstring& src);
+// tools\nvget.py: NVIDIA's DLSS and Reflex files from NVIDIA's GitHub -> <dir>\nvidia
+bool GetNvidia(const std::wstring& dir);
+bool HaveNvidia(const std::wstring& dir);
 
 struct Release { bool ok = false, newer = false; std::string tag, url, notes; };
 Release CheckRelease();                      // forge releases/latest

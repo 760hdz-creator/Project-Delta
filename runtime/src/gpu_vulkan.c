@@ -2724,6 +2724,7 @@ static void fx_apply(void) {
     ao = g_ao != 0 && deep;
     int one = fx_nviews == 1 && deep, lit = g_fx_lit && one, foggy = g_fx_fog && one;   /* split screen: without light and fog */
     int moving = g_motion && one;
+    if (getenv("RC_MOLOG") && frame_no % 50 == 0) LOG("[motion] f%u views %d ok %d dview %d\n", frame_no, fx_nviews, fx_views[0].ok, z && z->dview);
     if (up_mode && one) { up_go = up_seen = up_available(); if (!up_go) pic_gen = -1; }
     if (!fxaa && !ao && !lit && !foggy && !moving) { fxl_reset(); return; }
     if (!fx_pl && !fx_init()) { fx_failed = 1; LOG("[gpu] post-processing pipelines failed: off\n"); return; }
@@ -3901,6 +3902,21 @@ static int fg_picture(VkCommandBuffer cb, Frame *f, Surface *s, int dx, int dy, 
     fg_scene = t.color;
     barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return fg_map(cb, f, dx, dy, dw, dh);
+}
+
+/* for the in-game menu: what works here. 0 = AMD FSR 3, 1 = NVIDIA DLSS, 2 = NVIDIA Reflex, 3 = frame generation, 4 = NVIDIA's frame
+ * generation (only when the game was started with it), 5 = now smoothing edges over several frames (no MSAA and FXAA then) */
+int gpu_can(int what) {
+#ifdef _WIN32
+    switch (what) {
+    case 0: return ffx_load();
+    case 1: return sl_can(SL_DLSS);
+    case 2: return sl_can(SL_REFLEX);
+    case 3: return fg_queues && !fg_failed && !hdr.on && (!fg_hz || fg_hz >= 100);
+    case 4: return sl_can(SL_FG);
+    }
+#endif
+    return what == 5 && up_mode != 0;
 }
 
 static void submit_and_present(Surface *s) {

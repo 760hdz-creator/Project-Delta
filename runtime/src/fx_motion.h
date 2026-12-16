@@ -99,11 +99,14 @@ typedef struct { const MoDraw *now, *prev; } MoPair;
 static int mo_match(double wg, double hg, MoPair *moved, int max) {
     MoFrame *c = &mo_f[mo_cur], *p = &mo_f[mo_cur ^ 1];
     mo_reset = 1;
+    static int mlog = -1;
+    if (mlog < 0) mlog = getenv("RC_MOLOG") != NULL;   /* why a frame starts again (debug) */
+    if (mlog && (frame_no % 50 == 0)) LOG("[motion] f%u ready %d frames %u %u slot %d %d draws %d %d\n", frame_no, mo_ready, c->frame, p->frame, c->fi, p->fi, c->n, p->n);
     if (!mo_ready || c->frame != frame_no || p->frame != frame_no - 1 || p->fi == c->fi || !c->n || !p->n) return 0;
     static int twin[MO_MAX];
     typedef struct { double m[4][4]; double verts; } Vote;
     static Vote votes[64];
-    int nvotes = 0; double all = 0;
+    int nvotes = 0; double all = 0, seen = 0;
     for (int i = 0; i < p->n; i++) p->d[i].used = 0;
     for (int i = 0; i < c->n; i++) {
         MoDraw *d = &c->d[i];
@@ -113,8 +116,13 @@ static int mo_match(double wg, double hg, MoPair *moved, int max) {
         int mine = 0;
         for (int j = c->head[d->key & 1023]; j >= 0; j = c->d[j].next) mine += c->d[j].key == d->key;
         all += d->nv;
-        if (n != 1 || mine != 1) continue;
-        twin[i] = k; p->d[k].used = 1;
+        if (n == 1 && mine == 1) { twin[i] = k; p->d[k].used = 1; }
+        else if (n != mine) continue;
+        else {   /* several alike (an object drawn in passes, copies of one): for the vote, in the order they were drawn */
+            int rank = 0;
+            for (int j = c->head[d->key & 1023]; j != i; j = c->d[j].next) rank += c->d[j].key == d->key;
+            for (int j = p->head[d->key & 1023]; j >= 0; j = p->d[j].next) if (p->d[j].key == d->key && rank-- == 0) { k = j; break; }
+        }
         double inv[4][4], m[4][4];
         if (memcmp(d->v, p->d[k].v, sizeof d->v) || !mo_inv(d->m, inv)) continue;   /* its vertices moved: no witness */
         mo_mul(p->d[k].m, inv, m);
@@ -122,16 +130,23 @@ static int mo_match(double wg, double hg, MoPair *moved, int max) {
         while (b < nvotes && mo_apart(votes[b].m, m, wg, hg) > 0.5) b++;
         if (b == 64) continue;
         if (b == nvotes) { memcpy(votes[b].m, m, sizeof m); votes[b].verts = 0; nvotes++; }
-        votes[b].verts += d->nv;
+        votes[b].verts += d->nv; seen += d->nv;
     }
     int best = -1;
     for (int b = 0; b < nvotes; b++) if (best < 0 || votes[b].verts > votes[best].verts) best = b;
-    if (best < 0 || votes[best].verts < all * 0.08) return 0;
+    /* animated characters are no witnesses: close to the camera they are most of the picture */
+    if (best < 0 || (votes[best].verts < all * 0.08 && (votes[best].verts < seen * 0.5 || votes[best].verts < 300))) {
+        if (mlog) { int tw = 0; for (int i = 0; i < c->n; i++) tw += twin[i] >= 0; LOG("[motion] f%u no camera: %d draws (%d before), %d twins, %d votes, best %.0f of %.0f vertices\n", frame_no, c->n, p->n, tw, nvotes, best < 0 ? 0 : votes[best].verts, all); }
+        return 0;
+    }
     memcpy(mo_c2p, votes[best].m, sizeof mo_c2p);
     {   /* a cut: the middle of the picture was somewhere else entirely */
         double w = 600, q[4] = {wg / 2 * w, hg / 2 * w, 1.00015259 * w - 10.0015, w}, o[4];
         mo_at(mo_c2p, q, o);
-        if (o[3] < 1 || fabs(o[0] / o[3] - wg / 2) > wg * 0.45 || fabs(o[1] / o[3] - hg / 2) > hg * 0.45) return 0;
+        if (o[3] < 1 || fabs(o[0] / o[3] - wg / 2) > wg * 0.45 || fabs(o[1] / o[3] - hg / 2) > hg * 0.45) {
+            if (mlog) LOG("[motion] f%u cut: the middle came from %.0f %.0f (w %.0f)\n", frame_no, o[0] / o[3], o[1] / o[3], o[3]);
+            return 0;
+        }
     }
     mo_reset = 0;
     int nm = 0;

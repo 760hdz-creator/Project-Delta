@@ -180,6 +180,7 @@ const char* const kPresetKeys[] = {"RC_UPSCALE", "RC_SCALE", "RC_ANISO", "RC_AO"
 const char* const kPresets[4][5] = {{"3", "", "4", "", ""}, {"", "", "", "", ""}, {"", "4", "", "1", "1"}, {"", "6", "", "1", "1"}};
 // the PC's graphics cards; the game looks for the name (RC_GPU)
 std::vector<std::string> g_gpuNames;
+bool g_nvidia, g_rtx;   // an NVIDIA card: Reflex is listed; an RTX card: DLSS too
 void FindGpus()
 {
     IDXGIFactory1* f = nullptr;
@@ -190,6 +191,7 @@ void FindGpus()
         a->GetDesc1(&d);
         a->Release();
         const std::string n = core::Utf8(d.Description);
+        if (d.VendorId == 0x10DE) { g_nvidia = true; if (n.find("RTX") != std::string::npos) g_rtx = true; }
         if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && std::find(g_gpuNames.begin(), g_gpuNames.end(), n) == g_gpuNames.end()) g_gpuNames.push_back(n);
     }
     f->Release();
@@ -224,8 +226,11 @@ void InitSettings()
          {{"Low", "0"}, {"Medium (default)", "1"}, {"High", "2"}, {"Ultra", "3"}, {"Custom", ""}}},
         {"RC_GPU", "Graphics Card", "The card that draws the game.", gpus},
         {"RC_UPSCALE", "Upscaling", "Draws fewer pixels and enlarges them: faster on slow cards. Replaces the render resolution.",
-         {{"Off (default)", ""}, {"AMD FSR 1  Quality", "1"}, {"AMD FSR 1  Balanced", "2"}, {"AMD FSR 1  Performance", "3"},
+         {{"Off (default)", ""}, {"AMD FSR 3  Native (smoothest)", "4"}, {"AMD FSR 3  Quality", "5"}, {"AMD FSR 3  Balanced", "6"}, {"AMD FSR 3  Performance", "7"},
+          {"AMD FSR 1  Quality", "1"}, {"AMD FSR 1  Balanced", "2"}, {"AMD FSR 1  Performance", "3"},
           {"NVIDIA NIS  Quality", "8"}, {"NVIDIA NIS  Balanced", "9"}, {"NVIDIA NIS  Performance", "10"}}},
+        {"RC_FG", "Frame Generation", "Adds a made-up frame between two real ones: 60 looks like 120. Needs a 100 Hz screen or faster.",
+         {{"Off (default)", ""}, {"AMD FSR 3 (any card)", "1"}}},
         {"RC_SCALE", "Render Resolution", "Internal resolution over the Xbox's 480 lines. Higher is sharper, and costs GPU time.",
          {{"2x  960 lines (default)", ""}, {"1x  480 lines (original)", "1"}, {"3x  1440 lines", "3"}, {"4x  1920 lines", "4"},
           {"6x  2880 lines", "6"}, {"8x  3840 lines", "8"}}},
@@ -237,9 +242,20 @@ void InitSettings()
          {{"Original (default)", ""}, {"Enhanced", "1"}}},
         {"RC_FOG", "Fog", "Extra haze in the distance and mist over the floor, in the colours of the place.",
          {{"Original (default)", ""}, {"Light", "1"}, {"Strong", "2"}}},
+        {"RC_BLUR", "Motion Blur", "Blurs what moves fast, as a film camera does.", {{"Off (default)", ""}, {"Light", "1"}, {"Strong", "2"}}},
         {"RC_FOV", "Field of View", "How wide the game sees. The zoom of the weapons stays as it was.",
          {{"Original (default)", ""}, {"100", "100"}, {"105", "105"}, {"110", "110"}, {"115", "115"}, {"120", "120"}}},
     };
+    if (g_rtx) {   // NVIDIA's files for these are downloaded on the first pick (StartNvidia)
+        std::vector<Choice>& up = g_graphics[2].c;
+        const Choice dlss[] = {{"NVIDIA DLAA (sharpest)", "11"}, {"NVIDIA DLSS  Quality", "12"}, {"NVIDIA DLSS  Balanced", "13"}, {"NVIDIA DLSS  Performance", "14"},
+                               {"NVIDIA DLSS  Ultra Performance", "15"}};
+        up.insert(up.begin() + 5, std::begin(dlss), std::end(dlss));
+        g_graphics[3].c.push_back({"NVIDIA DLSS (RTX 40 and newer)", "4"});
+    }
+    if (g_nvidia)
+        g_graphics.insert(g_graphics.begin() + 4, {"RC_REFLEX", "NVIDIA Reflex", "Less delay between your buttons and the picture when the card is the limit.",
+                                                   {{"Off (default)", ""}, {"On", "1"}, {"On + Boost", "2"}}});
     const std::vector<Choice> percent = {{"-30%", "-30"}, {"-20%", "-20"}, {"-10%", "-10"}, {"0 (default)", ""}, {"+10%", "10"}, {"+20%", "20"}, {"+30%", "30"}};
     g_picture = {
         {"RC_SHARPEN", "Sharpening", "A crisper picture. With upscaling on, it sets how strongly that sharpens.",
@@ -427,6 +443,13 @@ void IniSwitch(const char* id, const char* label, const char* key, const char* o
     }
 }
 
+// DLSS, DLSS frame generation and Reflex need NVIDIA's own files: not in our package, downloaded from NVIDIA's GitHub
+bool NeedsNvidia(const char* key, const std::string& v)
+{
+    const int n = atoi(v.c_str());
+    return (!strcmp(key, "RC_UPSCALE") && n >= 11) || (!strcmp(key, "RC_FG") && n == 4) || (!strcmp(key, "RC_REFLEX") && n > 0);
+}
+void StartNvidia(const std::string& key, const std::string& value);
 void SettingCard(const ComboDef& d, float w)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -457,6 +480,7 @@ void SettingCard(const ComboDef& d, float w)
     if (ImGui::BeginCombo("##c", shown)) {
         for (size_t i = 0; i < d.c.size(); i++)
             if (ImGui::Selectable(d.c[i].label, int(i) == sel)) {
+                if (!quality && NeedsNvidia(d.key, d.c[i].value) && !core::HaveNvidia(SettingsDir())) { StartNvidia(d.key, d.c[i].value); continue; }
                 if (!quality) SetIni(d.key, d.c[i].value);
                 else if (i < 4)
                     for (int k = 0; k < 5; k++) SetIni(kPresetKeys[k], kPresets[i][k]);
@@ -695,6 +719,26 @@ void StartPackImport()
         SetStatus(ok ? "READY" : "ERROR", ok ? kGreen : kRed);
         if (ok) SetIni("RC_HDTEX", core::Utf8(g_dir + L"\\texturepacks\\reskin"));
         Play(ok ? g_sConfirm : g_sError);
+    });
+}
+// asked on the next frame: a message box must not open while the window is being drawn
+void StartNvidia(const std::string& key, const std::string& value)
+{
+    if (!Installed()) { Toast("Install the game first"); return; }
+    if (g_busy) { Toast("Wait until the current job is done"); return; }
+    Post([key, value] {
+        if (MessageBoxW(g_hwnd, L"This setting needs NVIDIA's own files (NVIDIA Streamline and DLSS).\n\n"
+                        L"They are not part of Project Delta. They are downloaded now from NVIDIA's GitHub (about 36 MB) into the "
+                        L"nvidia folder next to the game, and NVIDIA's licence applies to them.\n\nDownload them?",
+                        L"NVIDIA files", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        AddLog("NVIDIA files: downloading from NVIDIA's GitHub", Cyan());
+        SetStatus("DOWNLOADING NVIDIA FILES", kAmber);
+        RunJob("nvidia", [] { return core::GetNvidia(g_dir); }, [key, value](bool ok) {
+            AddLog(ok ? "NVIDIA files ready." : "NVIDIA files: " + core::Utf8(core::g_error), ok ? kGreen : kRed);
+            SetStatus(ok ? "READY" : "ERROR", ok ? kGreen : kRed);
+            if (ok) SetIni(key.c_str(), value);
+            Play(ok ? g_sConfirm : g_sError);
+        });
     });
 }
 void DoPlay()

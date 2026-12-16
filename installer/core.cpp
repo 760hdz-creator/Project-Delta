@@ -407,6 +407,15 @@ bool ImportPack(const std::wstring& dir, const std::wstring& src) {
                        L"The import failed.");
 }
 
+bool GetNvidia(const std::wstring& dir) {
+    return RunPackTool(dir, L"nvget.py", L"", dir + L"\\nvidia", L"nvget.log", L"NVIDIA's files could not be downloaded.");
+}
+bool HaveNvidia(const std::wstring& dir) {
+    for (auto f : {L"sl.interposer.dll", L"nvngx_dlss.dll", L"sl.reflex.dll", L"sl.dlss_g.dll", L"index.txt"})
+        if (!Exists(dir + L"\\nvidia\\" + f)) return false;
+    return true;
+}
+
 bool Play(const std::wstring& dir) {
     SetEnvironmentVariableW(L"RC_NOUPDATE", L"1");   // the launcher already checked
     wchar_t mode[32] = L"";
@@ -438,9 +447,10 @@ int Uninstall(const std::wstring& dir) {
         DeleteFileW((KnownDir(FOLDERID_Programs) + L"\\" + kShortcut).c_str());
     }
     // never out\ (saves, logs)
-    for (auto p : {L"python", L"tools", L"recomp", L"runtime", L"third_party", L"licenses", L"build", L"game", L"toolchain", L"installer"})
+    for (auto p : {L"python", L"tools", L"recomp", L"runtime", L"third_party", L"licenses", L"build", L"game", L"toolchain", L"installer", L"sdl3", L"fsr3", L"nvidia"})
         DeleteTree(dir + L"\\" + p);
-    for (auto f : {L"delta.exe", L"delta.ico", L"VERSION", L"settings.ini", L"launcher.old.exe"}) DeleteFileW((dir + L"\\" + f).c_str());
+    for (auto f : {L"delta.exe", L"delta.ico", L"VERSION", L"settings.ini", L"launcher.old.exe", L"SDL3.dll", L"gamecontrollerdb.txt",
+                   L"amd_fidelityfx_vk.dll"}) DeleteFileW((dir + L"\\" + f).c_str());
     if (registered) {
         RegDeleteTreeW(HKEY_CURRENT_USER, kRegKey);
         RegDeleteTreeW(HKEY_CURRENT_USER, kUninstKey);

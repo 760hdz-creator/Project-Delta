@@ -374,3 +374,18 @@ files in game/Movies, not Bink).
     RC_FXLIGHT, RC_FXBLOOM, RC_FOGHAZE, RC_FOGMIST in percent; RC_DRAWLOG also lists the passes.
   - Tested: GEO_01A, RAS_01A, PRO with validation, 0 errors. Not tested: a real HDR screen, split screen with lighting or
     fog (they stay off there), HUD markers at a wide field of view.
+- Batch 3 DONE (2026-12-16): RC_BLUR, RC_UPSCALE 4-7 (FSR 3), 11-15 (DLAA, DLSS), RC_REFLEX, RC_FG (1 AMD, 4 NVIDIA).
+  - fx_motion.h: each draw is paired with its twin of the last frame; the camera's move is a vote of the draws whose
+    vertices did not change. Animated characters are no witnesses. Several equal draws vote in drawing order: without that,
+    close-ups on Kamino had no vectors at all (RC_MOLOG=1 logs why a frame starts again).
+  - Two surface sets: the scene at the small size, everything after it at full size (rt_set, up_switch).
+  - fx_fg.h: the picture without HUD is taken at the first draw that does not read another surface, following the game's
+    copies (scene, glow, back buffer). AMD needs three more queues and gets its own swap chain; dev_idle() must be used in
+    place of vkDeviceWaitIdle. Image counts are asked first: AMD's and NVIDIA's swap chain functions fill nothing otherwise.
+  - AMD's library stops for 5 frames after a cut: a run with RC_SHOT on every frame shows copies, not made-up frames.
+    RC_FGSHOT=<first>,<last>,<step> dumps them. RC_FGVIEW=2 = the picture without HUD.
+  - sl_up.cpp: NVIDIA Streamline from <game>\nvidia (tools/nvget.py, hash-checked). DLSS frame generation is loaded only if
+    RC_FG=4 at start.
+  - Validation errors left are inside AMD's and NVIDIA's libraries (privateData, pDynamicStates-00749, 09600, 00067).
+  - Tested: GEO_01A and PRO, live switching, the in-game menu, the packaged kit builds. NOT seen: a frame made by NVIDIA's
+    frame generation (only in the active window; test windows are not), HDR with upscaling, split screen, other maps.
