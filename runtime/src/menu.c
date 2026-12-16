@@ -162,7 +162,7 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 
 /* ------------------------------------------------------------------ items */
 enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FXAA, IT_AO, IT_ANISO,
-       IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HD, IT_QUIT, IT_COUNT };
+       IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HDR, IT_HDRWHITE, IT_HDRHL, IT_HD, IT_QUIT, IT_COUNT };
 /* rows that are only a list of values for one variable; the launcher (installer/ui.cpp) has the same lists */
 typedef struct { int it; const char *label, *key; int n, def; const char *name[8], *val[8]; } Choice;
 static const Choice choices[] = {
@@ -174,6 +174,9 @@ static const Choice choices[] = {
     {IT_CONTRAST, "Contrast", "RC_CONTRAST", 7, 3, {"-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%"}, {"-30", "-20", "-10", "", "10", "20", "30"}},
     {IT_COLOR, "Colour strength", "RC_COLOR", 7, 3, {"-30%", "-20%", "-10%", "0", "+10%", "+20%", "+30%"}, {"-30", "-20", "-10", "", "10", "20", "30"}},
     {IT_MOOD, "Colour mood", "RC_MOOD", 5, 0, {"Original", "Warm", "Cold", "Grim", "Vivid"}, {"", "1", "2", "3", "4"}},
+    {IT_HDR, "HDR", "RC_HDR", 2, 0, {"Off", "On"}, {"", "1"}},
+    {IT_HDRWHITE, "HDR paper white", "RC_HDRWHITE", 6, 0, {"Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits"}, {"", "100", "150", "200", "250", "300"}},
+    {IT_HDRHL, "HDR highlights", "RC_HDRHL", 3, 1, {"Off", "Medium", "Strong"}, {"0", "", "2"}},
 };
 static const Choice *choice_of(int it) {
     for (size_t i = 0; i < sizeof choices / sizeof *choices; i++) if (choices[i].it == it) return &choices[i];

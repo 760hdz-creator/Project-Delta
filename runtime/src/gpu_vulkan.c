@@ -403,17 +403,37 @@ static void raw_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkI
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &b);
 }
 
+/* HDR (RC_HDR=1; 2 = also on a screen without HDR, for tests). Everything is drawn and put together in SDR as ever, then one
+ * pass (hdr.frag) writes the window's scRGB image. RC_HDRWHITE: paper white in nits (unset: Windows' own SDR white level),
+ * RC_HDRHL: highlights 0 off, 1 medium (default), 2 strong, RC_HDRPEAK: the screen's peak in nits. hdr_check follows the
+ * settings and the screen the window is on. */
+static struct {
+    int want, force, hl, gen, tick;
+    int on;                        /* the swapchain is scRGB */
+    int refused;                   /* the surface has no such format */
+    int disp_on; float disp_peak, disp_white;
+    float paper, peak, knee, set_white, set_peak;
+} hdr = {.gen = -1};
+static int has_colorspace;         /* VK_EXT_swapchain_colorspace */
+static int world_drawn;            /* this frame has a 3D scene: highlights only then, menus and movies stay at paper white */
+
 volatile int g_vsync_paces;   /* read by nv2a.c (flip pacing) */
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pdev, surface, &caps);
     if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) return 0;   /* minimized */
-    uint32_t n = 16;
-    VkSurfaceFormatKHR fmts[16];
+    uint32_t n = 32;
+    VkSurfaceFormatKHR fmts[32];
     vkGetPhysicalDeviceSurfaceFormatsKHR(pdev, surface, &n, fmts);
     VkSurfaceFormatKHR pick = fmts[0];
     for (uint32_t i = 0; i < n; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) { pick = fmts[i]; break; }
+    if (hdr.on) {
+        int ok = 0;
+        for (uint32_t i = 0; i < n && !ok; i++)
+            if (fmts[i].format == VK_FORMAT_R16G16B16A16_SFLOAT && fmts[i].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) { pick = fmts[i]; ok = 1; }
+        if (!ok) { LOG("[hdr] this screen or driver takes no scRGB picture: SDR\n"); hdr.on = 0; hdr.refused = 1; }
+    }
     sc_fmt = pick.format;
     sc_ext = caps.currentExtent;
     if (sc_ext.width == UINT32_MAX) {   /* Wayland: the surface takes the swapchain's size; use the window's */
@@ -1794,8 +1814,21 @@ static int vk_init(void) {
     const char *const *exts = SDL_Vulkan_GetInstanceExtensions(&n_exts);
     if (!exts) { LOG("[gpu] SDL_Vulkan_GetInstanceExtensions: %s\n", SDL_GetError()); return 0; }
 #endif
+    const char *iexts[16];
+    for (uint32_t i = 0; i < n_exts && i < 15; i++) iexts[i] = exts[i];
+    if (n_exts > 15) n_exts = 15;
+    {
+        uint32_t ne = 0;
+        vkEnumerateInstanceExtensionProperties(NULL, &ne, NULL);
+        VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
+        if (ep && vkEnumerateInstanceExtensionProperties(NULL, &ne, ep) >= 0)
+            for (uint32_t i = 0; i < ne && !has_colorspace; i++)
+                if (!strcmp(ep[i].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) has_colorspace = 1;
+        free(ep);
+        if (has_colorspace) iexts[n_exts++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+    }
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "Project Delta", 1, "delta", 1, VK_API_VERSION_1_3};
-    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &app, 0, 0, n_exts, exts};
+    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &app, 0, 0, n_exts, iexts};
     const char *layer = "VK_LAYER_KHRONOS_validation";
     if (getenv("RC_VKDEBUG")) { ici.enabledLayerCount = 1; ici.ppEnabledLayerNames = &layer; }
     VKC(vkCreateInstance(&ici, 0, &inst));
@@ -1838,7 +1871,7 @@ static int vk_init(void) {
     vkGetPhysicalDeviceProperties(pdev, &pprops);
     vkGetPhysicalDeviceMemoryProperties(pdev, &memprops);
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    f13.dynamicRendering = VK_TRUE; f13.synchronization2 = VK_TRUE;
+    f13.dynamicRendering = VK_TRUE;  f13.shaderDemoteToHelperInvocation = VK_TRUE;   /* discard in SPIR-V 1.6; always there in 1.3 */ f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
     {   /* NV2A does not clip against the depth range (xemu enables depth clamp too) */
         VkPhysicalDeviceFeatures have;
@@ -2341,6 +2374,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         }
     }
     if (!select_targets()) return;
+    if ((KREG(K_TRANSFORM_MODE) & 3) != 2 && (KREG(K_DEPTH_MASK) & 1) && cur_zs && cur_rt->w >= 320) world_drawn = 1;
     fx_watch(v);
     Frame *f = &frames[fi];
 
@@ -3063,8 +3097,8 @@ static int pic_img(Img *im, int *iw, int *ih, int w, int h) {
     memset(im, 0, sizeof *im);
     *iw = *ih = 0;
     if (!img_create(im, (uint32_t)w, (uint32_t)h, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                    VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT)) return 0;
     *iw = w; *ih = h;
     return 1;
 }
@@ -3188,9 +3222,77 @@ static void overlay_draw(VkCommandBuffer cb, Frame *f, Surface *s) {
                    1, &bl, VK_FILTER_LINEAR);
 }
 
+/* ---- HDR ---- */
+static void hdr_levels(void) {
+    if (hdr.gen != g_set_gen) {
+        const char *e = getenv("RC_HDR"), *w = getenv("RC_HDRWHITE"), *h = getenv("RC_HDRHL"), *pk = getenv("RC_HDRPEAK");
+        hdr.want = e && (*e == '1' || *e == '2'); hdr.force = e && *e == '2';
+        hdr.set_white = w ? (float)atof(w) : 0; hdr.set_peak = pk ? (float)atof(pk) : 0;
+        hdr.hl = h && *h ? atoi(h) : 1;
+        hdr.gen = g_set_gen; hdr.tick = 0; hdr.refused = 0;
+    }
+    float white = hdr.set_white >= 40 ? hdr.set_white : hdr.disp_on && hdr.disp_white >= 40 ? hdr.disp_white : 200;
+    float peak = hdr.set_peak >= 80 ? hdr.set_peak : hdr.disp_on && hdr.disp_peak >= 80 ? hdr.disp_peak : 400;
+    if (peak < white) peak = white;
+    hdr.paper = white;
+    hdr.peak = hdr.hl <= 0 ? white : hdr.hl == 1 ? white + 0.5f * (peak - white) : peak;
+    hdr.knee = hdr.hl >= 2 ? 0.55f : 0.65f;
+}
+/* before a frame is presented: HDR on or off as the setting and the screen say */
+static void hdr_check(void) {
+#ifndef __ANDROID__
+    hdr_levels();
+    if ((!hdr.want && !hdr.on) || !has_colorspace) return;   /* off (the default): the screen is not asked */
+    if (hdr.want && hdr.tick++ % 120 == 0) {
+        int was = hdr.disp_on;
+#ifdef _WIN32
+        extern int hdr_screen(HWND wnd, float *peak, float *white);
+        hdr.disp_on = hdr_screen(g_hwnd, &hdr.disp_peak, &hdr.disp_white);
+#else
+        hdr.disp_on = 1;   /* not asked here: the surface offers scRGB or it does not */
+#endif
+        if (was != hdr.disp_on) hdr.refused = 0;
+        hdr_levels();
+    }
+    int on = hdr.want && !hdr.refused && (hdr.disp_on || hdr.force);
+    if (on == hdr.on || !surface) return;
+    hdr.on = on;
+    vkDeviceWaitIdle(dev);
+    swapchain_create();   /* clears hdr.on when the surface has no such format */
+    if (hdr.on == on)
+        LOG("[hdr] %s: paper white %.0f nits, highlights up to %.0f (screen: HDR %d, peak %.0f, SDR white %.0f)\n", on ? "on" : "off", hdr.paper, hdr.peak,
+            hdr.disp_on, hdr.disp_peak, hdr.disp_white);
+#endif
+}
+static Img hdr_sdr;   /* the window's picture before the conversion */
+static int hdr_w, hdr_h;
+/* hdr_sdr (TRANSFER_DST) -> the window's image (TRANSFER_DST), which is left in COLOR_ATTACHMENT; 0 = failed */
+static int hdr_pass(VkCommandBuffer cb, Frame *f, uint32_t img) {
+    static VkPipeline pipe;
+    if (!fx_pl && !fx_init()) return 0;
+    if (!pipe && !(pipe = fx_pipeline(VK_FORMAT_R16G16B16A16_SFLOAT, spv_hdr_frag, sizeof spv_hdr_frag))) return 0;
+    VkDeviceSize uoff;
+    FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &uoff);
+    if (!u || !sc_view[img]) return 0;
+    memset(u, 0, sizeof *u);
+    u->proj[0] = hdr.paper / 80; u->proj[1] = world_drawn ? hdr.peak / hdr.paper - 1 : 0; u->proj[2] = hdr.knee;
+    barrier(cb, &hdr_sdr, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    raw_barrier(cb, sc_img[img], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkDescriptorImageInfo d = {blit_sampler, hdr_sdr.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, t[3] = {d, d, d};
+    VkRect2D area = {{0, 0}, sc_ext};
+    fx_pass(pipe, sc_view[img], (int)sc_ext.width, (int)sc_ext.height, area, uoff, t);
+    return 1;
+}
+static float half_float(uint16_t h) {
+    int e = (h >> 10) & 31;
+    float m = (float)(h & 1023), v = e == 0 ? ldexpf(m, -24) : e == 31 ? 65504.0f : ldexpf(m + 1024, e - 25);
+    return h & 0x8000 ? -v : v;
+}
+
 static void submit_and_present(Surface *s) {
     Frame *f = &frames[fi];
     end_rendering();
+    hdr_check();
     uint32_t img = UINT32_MAX;
 #ifndef _WIN32
     if (linux_surface_lost) { linux_surface_lost = 0; linux_window_resized = 0; surface_recreate(); }
@@ -3210,11 +3312,15 @@ static void submit_and_present(Surface *s) {
     else if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) img = UINT32_MAX;
     VkCommandBuffer cb = f->cmd;
     overlay_draw(cb, f, s);
+    VkImage win = img != UINT32_MAX ? sc_img[img] : 0;   /* the image the picture is put together in: the window's own, or hdr_sdr */
+    if (img != UINT32_MAX && hdr.on && pic_img(&hdr_sdr, &hdr_w, &hdr_h, (int)sc_ext.width, (int)sc_ext.height)) win = hdr_sdr.img;
+    int conv = img != UINT32_MAX && win == hdr_sdr.img;
     if (img != UINT32_MAX) {
         raw_barrier(cb, sc_img[img], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (conv) barrier(cb, &hdr_sdr, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkClearColorValue black = {{0, 0, 0, 1}};
         VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cb, sc_img[img], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rg);
+        vkCmdClearColorImage(cb, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rg);
         if (s) {
             barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             /* letterbox the guest surface's aspect into the window; widescreen frames are 16:9 anamorphic (4/3 wider
@@ -3249,7 +3355,7 @@ static void submit_and_present(Surface *s) {
             VkImage src = shown->img;
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {cw, ch, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
-            vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc_img[img],
+            vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
         }
         if (menu_px) {   /* in-game menu panel (menu.c), centered, opaque */
@@ -3266,7 +3372,7 @@ static void submit_and_present(Surface *s) {
                 }
                 VkBufferImageCopy rg = {off, (uint32_t)menu_w, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                         {((int)sc_ext.width - w) / 2, ((int)sc_ext.height - h) / 2, 0}, {(uint32_t)w, (uint32_t)h, 1}};
-                vkCmdCopyBufferToImage(cb, f->stage.buf, sc_img[img], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+                vkCmdCopyBufferToImage(cb, f->stage.buf, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
             }
         }
     }
@@ -3280,8 +3386,9 @@ static void submit_and_present(Surface *s) {
                 (frame_no % (uint32_t)shot_every == 0 || (hd_shot_ab > 0 && frame_no % (uint32_t)shot_every == 1));
     int out = shot_out && img != UINT32_MAX, shw = out ? (int)sc_ext.width : s ? s->hw : 0;
     int shh = out ? (int)sc_ext.height : s ? s->hh : 0;
+    int deep = out && sc_fmt == VK_FORMAT_R16G16B16A16_SFLOAT;   /* 16-bit float pixels */
     if (shoot) {
-        VkDeviceSize need = (VkDeviceSize)shw * shh * 4;
+        VkDeviceSize need = (VkDeviceSize)shw * shh * (deep ? 12 : 4);   /* deep: the SDR picture behind it, to compare */
         if (shot.size < need) {
             if (shot.buf) { vkDestroyBuffer(dev, shot.buf, 0); vkFreeMemory(dev, shot.mem, 0); memset(&shot, 0, sizeof shot); }
             if (!ring_create(&shot, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) shoot = 0;
@@ -3295,12 +3402,18 @@ static void submit_and_present(Surface *s) {
         }
     }
     if (img != UINT32_MAX) {
-        int drawn = touch_draw(cb, img);
+        int drawn = conv ? hdr_pass(cb, f, img) : 0;
+        if (!drawn) drawn = touch_draw(cb, img);
         VkImageLayout lay = drawn ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         if (shoot && out) {
             VkBufferImageCopy rg = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)shw, (uint32_t)shh, 1}};
             raw_barrier(cb, sc_img[img], lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             vkCmdCopyImageToBuffer(cb, sc_img[img], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot.buf, 1, &rg);
+            if (deep && conv) {
+                rg.bufferOffset = (VkDeviceSize)shw * shh * 8;
+                barrier(cb, &hdr_sdr, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                vkCmdCopyImageToBuffer(cb, hdr_sdr.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot.buf, 1, &rg);
+            }
             lay = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         }
         raw_barrier(cb, sc_img[img], lay, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -3326,6 +3439,29 @@ static void submit_and_present(Surface *s) {
         if (fp) {
             int bgr = out && sc_fmt == VK_FORMAT_B8G8R8A8_UNORM;
             fprintf(fp, "P6 %d %d 255\n", shw, shh);
+            /* HDR: back to SDR at paper white (what is brighter clips), so it compares with the SDR picture; levels to the log */
+            if (deep) {
+                float top = 0; double sum = 0; int above = 0, off = 0;
+                const uint8_t *sdr = shot.map + (size_t)shw * shh * 8;
+                for (int i = 0; i < shw * shh; i++) {
+                    uint16_t q[4]; memcpy(q, shot.map + (size_t)i * 8, 8);
+                    uint8_t rgb[3];
+                    float m = 0;
+                    for (int c = 0; c < 3; c++) {
+                        float v = half_float(q[c]) * 80;
+                        if (v > m) m = v;
+                        v = powf(v / hdr.paper, 1 / 2.2f);
+                        rgb[c] = (uint8_t)((v < 0 ? 0 : v > 1 ? 1 : v) * 255 + 0.5f);
+                        int d = abs((int)rgb[c] - (int)sdr[(size_t)i * 4 + c]);
+                        if (conv && d > off) off = d;
+                    }
+                    if (m > top) top = m;
+                    sum += m; above += m > hdr.paper * 1.01f;
+                    fwrite(rgb, 1, 3, fp);
+                }
+                LOG("[hdr] frame %u: brightest %.0f nits, mean %.1f, above paper white %.2f%%, furthest from the SDR picture %d of 255\n",
+                    frame_no, top, sum / (shw * shh), above * 100.0 / (shw * shh), off);
+            } else
             for (int i = 0; i < shw * shh; i++) {
                 const uint8_t *q = shot.map + i * 4;
                 uint8_t rgb[3] = {q[bgr ? 2 : 0], q[1], q[bgr ? 0 : 2]};
@@ -3348,6 +3484,7 @@ static void submit_and_present(Surface *s) {
         if (pr == VK_ERROR_SURFACE_LOST_KHR) linux_surface_lost = 1;
 #endif
     }
+    if (!menu_px) world_drawn = 0;   /* the in-game menu shows the last frame again */
     fi = (fi + 1) % FRAMES;
     frame_begin();
 }
