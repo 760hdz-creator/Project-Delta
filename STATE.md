@@ -386,6 +386,7 @@ files in game/Movies, not Bink).
     RC_FGSHOT=<first>,<last>,<step> dumps them. RC_FGVIEW=2 = the picture without HUD.
   - sl_up.cpp: NVIDIA Streamline from <game>\nvidia (tools/nvget.py, hash-checked). DLSS frame generation is loaded only if
     RC_FG=4 at start.
-  - Validation errors left are inside AMD's and NVIDIA's libraries (privateData, pDynamicStates-00749, 09600, 00067).
+  - Validation errors left come from AMD's and NVIDIA's libraries (privateData, pDynamicStates-00749, 00067), and probably
+    09600 too (seen only with DLSS running; the image handle was not matched).
   - Tested: GEO_01A and PRO, live switching, the in-game menu, the packaged kit builds. NOT seen: a frame made by NVIDIA's
     frame generation (only in the active window; test windows are not), HDR with upscaling, split screen, other maps.

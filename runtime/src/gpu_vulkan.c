@@ -226,6 +226,7 @@ static uint32_t qfam;
 /* AMD's frame generation shows pictures from threads of its own: one lock for the queue they share with the renderer, and
  * three queues of their own (present, compute, image acquire) */
 static VkQueue fg_queue[3]; static uint32_t fg_family[3]; static int fg_queues;
+#ifdef _WIN32
 static SRWLOCK q_lock = SRWLOCK_INIT;
 static VkResult q_submit(uint32_t n, const VkSubmitInfo *si, VkFence f) {
     AcquireSRWLockExclusive(&q_lock);
@@ -234,6 +235,10 @@ static VkResult q_submit(uint32_t n, const VkSubmitInfo *si, VkFence f) {
     return r;
 }
 static void q_idle(void) { AcquireSRWLockExclusive(&q_lock); vkQueueWaitIdle(queue); ReleaseSRWLockExclusive(&q_lock); }
+#else
+static VkResult q_submit(uint32_t n, const VkSubmitInfo *si, VkFence f) { return vkQueueSubmit(queue, n, si, f); }
+static void q_idle(void) { vkQueueWaitIdle(queue); }
+#endif
 static int fg_on_amd(void);
 static void dev_idle(void) { if (fg_on_amd()) q_idle(); else vkDeviceWaitIdle(dev); }
 static VkFormat depth_fmt;

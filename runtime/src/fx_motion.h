@@ -14,6 +14,7 @@ typedef struct {
     float v[MO_SAMPLES][3];
     VkDeviceSize voff, ioff;
     uint32_t nv, ni; int stride, slot, next, used, count;
+    int hand;                     /* drawn after the depth was cleared inside the scene: the weapon */
 } MoDraw;
 typedef struct { MoDraw d[MO_MAX]; int n, head[1024]; uint32_t frame; int fi; } MoFrame;
 static MoFrame mo_f[2];
@@ -53,7 +54,7 @@ static void mo_note(const float (*v)[4], uint32_t nv, const uint32_t *idx, uint3
     d->key = XXH3_64bits_withSeed(idx, (ni < 256 ? ni : 256) * 4, XXH3_64bits(h, sizeof h));
     for (int i = 0; i < MO_SAMPLES; i++) memcpy(d->v[i], VA(v, (uint32_t)((uint64_t)i * nv / MO_SAMPLES), 0), 12);
     d->voff = voff; d->ioff = ioff; d->nv = nv; d->ni = ni; d->stride = g_vl.stride; d->slot = slot;
-    d->used = 0; d->count = 1;
+    d->used = 0; d->count = 1; d->hand = fx_kz_on;
     int b = (int)(d->key & 1023);
     for (int i = c->head[b]; i >= 0; i = c->d[i].next) if (c->d[i].key == d->key) { d->count = ++c->d[i].count; break; }
     d->next = c->head[b]; c->head[b] = c->n++;
@@ -106,7 +107,7 @@ static int mo_match(double wg, double hg, MoPair *moved, int max) {
     static int twin[MO_MAX];
     typedef struct { double m[4][4]; double verts; } Vote;
     static Vote votes[64];
-    int nvotes = 0; double all = 0, seen = 0;
+    int nvotes = 0; double all = 0;
     for (int i = 0; i < p->n; i++) p->d[i].used = 0;
     for (int i = 0; i < c->n; i++) {
         MoDraw *d = &c->d[i];
@@ -115,7 +116,7 @@ static int mo_match(double wg, double hg, MoPair *moved, int max) {
         for (int j = p->head[d->key & 1023]; j >= 0; j = p->d[j].next) if (p->d[j].key == d->key) { k = j; n++; }
         int mine = 0;
         for (int j = c->head[d->key & 1023]; j >= 0; j = c->d[j].next) mine += c->d[j].key == d->key;
-        all += d->nv;
+        if (!d->hand) all += d->nv;
         if (n == 1 && mine == 1) { twin[i] = k; p->d[k].used = 1; }
         else if (n != mine) continue;
         else {   /* several alike (an object drawn in passes, copies of one): for the vote, in the order they were drawn */
@@ -123,6 +124,7 @@ static int mo_match(double wg, double hg, MoPair *moved, int max) {
             for (int j = c->head[d->key & 1023]; j != i; j = c->d[j].next) rank += c->d[j].key == d->key;
             for (int j = p->head[d->key & 1023]; j >= 0; j = p->d[j].next) if (p->d[j].key == d->key && rank-- == 0) { k = j; break; }
         }
+        if (d->hand) continue;   /* it moves with the camera: it would say that nothing moved */
         double inv[4][4], m[4][4];
         if (memcmp(d->v, p->d[k].v, sizeof d->v) || !mo_inv(d->m, inv)) continue;   /* its vertices moved: no witness */
         mo_mul(p->d[k].m, inv, m);
@@ -130,12 +132,11 @@ static int mo_match(double wg, double hg, MoPair *moved, int max) {
         while (b < nvotes && mo_apart(votes[b].m, m, wg, hg) > 0.5) b++;
         if (b == 64) continue;
         if (b == nvotes) { memcpy(votes[b].m, m, sizeof m); votes[b].verts = 0; nvotes++; }
-        votes[b].verts += d->nv; seen += d->nv;
+        votes[b].verts += d->nv;
     }
     int best = -1;
     for (int b = 0; b < nvotes; b++) if (best < 0 || votes[b].verts > votes[best].verts) best = b;
-    /* animated characters are no witnesses: close to the camera they are most of the picture */
-    if (best < 0 || (votes[best].verts < all * 0.08 && (votes[best].verts < seen * 0.5 || votes[best].verts < 300))) {
+    if (best < 0 || votes[best].verts < all * 0.08) {
         if (mlog) { int tw = 0; for (int i = 0; i < c->n; i++) tw += twin[i] >= 0; LOG("[motion] f%u no camera: %d draws (%d before), %d twins, %d votes, best %.0f of %.0f vertices\n", frame_no, c->n, p->n, tw, nvotes, best < 0 ? 0 : votes[best].verts, all); }
         return 0;
     }
