@@ -7,6 +7,7 @@
  * (x right, y down, z into the screen). */
 #define FXL_MAX 24
 #define FXL_RAW 96
+#define FXL_BIG 600   /* energy of a light that fills a room: a white quad 25 units wide */
 typedef struct { float p[3], e, c[3], size; } FxLight;   /* e: energy; c: colour, its largest channel 1 */
 static FxLight fxl[FXL_RAW], fxl_prev[FXL_MAX];
 static int fxl_n, fxl_np;
@@ -122,9 +123,10 @@ static void fxl_draw(const float (*v)[4], uint32_t nv, uint32_t ni, double r[4][
 static int fxl_cmp(const void *a, const void *b) { float x = ((const FxLight *)a)->e, y = ((const FxLight *)b)->e; return x < y ? 1 : x > y ? -1 : 0; }
 
 /* The frame's lights, strongest first, steadied: each takes part of the step from its light of the last frame, a new one
- * comes up in two frames, a gone one fades (a flame's sprites regroup all the time). When most have no partner the camera
- * cut to another view, and nothing is smoothed. Returns how many of lp / lc are filled. */
-static int fxl_finish(float lp[][4], float lc[][4]) {
+ * comes up in a few frames, a gone one fades (a flame's or a dust cloud's sprites regroup all the time). Bolts and sparks
+ * (little energy) are quick, big clouds and holograms slow: those light the whole picture, which pulsed. cut: the camera
+ * jumped, nothing is smoothed; -1: not known, then it did when most have no partner. Returns how many of lp / lc are filled. */
+static int fxl_finish(float lp[][4], float lc[][4], int cut) {
     int used[FXL_MAX] = {0}, hits = 0, n0 = fxl_n, match[FXL_RAW];
     for (int i = 0; i < n0; i++) {
         float best = 90 * 90;
@@ -135,16 +137,17 @@ static int fxl_finish(float lp[][4], float lc[][4]) {
         }
         if (match[i] >= 0) { used[match[i]] = 1; hits++; }
     }
-    int small = n0 < fxl_np ? n0 : fxl_np, cut = n0 + fxl_np >= 6 && hits * 2 < small;
+    int small = n0 < fxl_np ? n0 : fxl_np;
+    if (cut < 0) cut = n0 + fxl_np >= 6 && hits * 2 < small;
     if (!cut) {
         for (int i = 0; i < n0; i++) {
-            if (match[i] < 0) { fxl[i].e *= 0.5f; continue; }
+            if (match[i] < 0) { fxl[i].e *= fxl[i].e > FXL_BIG ? 0.1f : 0.5f; continue; }
             const FxLight *o = &fxl_prev[match[i]];
-            fxl[i].e = o->e + (fxl[i].e - o->e) * 0.4f;
+            fxl[i].e = o->e + (fxl[i].e - o->e) * (fxl[i].e > FXL_BIG ? 0.12f : 0.4f);
             for (int j = 0; j < 3; j++) fxl[i].c[j] = o->c[j] + (fxl[i].c[j] - o->c[j]) * 0.4f;
         }
         for (int j = 0; j < fxl_np && fxl_n < FXL_RAW; j++)
-            if (!used[j] && fxl_prev[j].e > 20) { fxl[fxl_n] = fxl_prev[j]; fxl[fxl_n++].e *= 0.7f; }
+            if (!used[j] && fxl_prev[j].e > 20) { fxl[fxl_n] = fxl_prev[j]; fxl[fxl_n++].e *= fxl_prev[j].e > FXL_BIG ? 0.9f : 0.7f; }
     }
     qsort(fxl, (size_t)fxl_n, sizeof *fxl, fxl_cmp);
     int n = fxl_n < FXL_MAX ? fxl_n : FXL_MAX;

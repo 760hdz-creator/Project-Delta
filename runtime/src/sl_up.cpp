@@ -249,7 +249,7 @@ extern "C" int sl_dlss_run(void *cb, const SlImage img[4], const SlCamera *k) {
 }
 
 /* ---- DLSS Frame Generation ---- */
-extern "C" int sl_fg_frame(void *cb, const SlImage img[3], const SlCamera *k, int ok, int want, uint32_t w, uint32_t h, uint32_t fmt, uint32_t images) {
+extern "C" int sl_fg_frame(void *cb, const SlImage img[4], const SlCamera *k, int ok, int want, uint32_t w, uint32_t h, uint32_t fmt, uint32_t images) {
     if (!S.fg || !S.tok) return 0;
     sl::ViewportHandle vp(0);
     if (!ok || (k && k->reset)) S.fg_scenes = 0;
@@ -275,14 +275,14 @@ extern "C" int sl_fg_frame(void *cb, const SlImage img[3], const SlCamera *k, in
     }
     if (!ok || !want) return 0;
     if (!constants(k)) { S.fg = 0; return 0; }
-    static const sl::BufferType type[3] = { sl::kBufferTypeHUDLessColor, sl::kBufferTypeMotionVectors, sl::kBufferTypeDepth };
-    sl::Resource res[3]; sl::ResourceTag tags[3]; sl::Extent ext[3];
-    for (int i = 0; i < 3; i++) {
+    static const sl::BufferType type[4] = { sl::kBufferTypeHUDLessColor, sl::kBufferTypeMotionVectors, sl::kBufferTypeDepth, sl::kBufferTypeUIColorAndAlpha };
+    sl::Resource res[4]; sl::ResourceTag tags[4]; sl::Extent ext[4];
+    for (int i = 0; i < 4; i++) {
         image(res[i], &img[i]);
         ext[i].left = ext[i].top = 0; ext[i].width = img[i].w; ext[i].height = img[i].h;
         tags[i] = sl::ResourceTag(&res[i], type[i], sl::ResourceLifecycle::eOnlyValidNow, &ext[i]);
     }
-    sl::Result r = S.SetTagForFrame(*S.tok, vp, tags, 3, (sl::CommandBuffer *)cb);
+    sl::Result r = S.SetTagForFrame(*S.tok, vp, tags, 4, (sl::CommandBuffer *)cb);
     if (r != sl::Result::eOk) { LOG("[dlssg] slSetTagForFrame failed (%d): no frames in between\n", (int)r); S.fg = 0; return 0; }
     return on;
 }

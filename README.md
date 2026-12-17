@@ -79,7 +79,7 @@ Early, but the game runs. Tested on Windows 11.
 | Geonosis (first mission) | Loads and plays at a steady 60 fps |
 | All 78 maps | Every campaign, multiplayer and briefing map loads (map sweep, `tools/level_sweep.py`) |
 | Rendering | Bump-mapped armor, weapons and world, fog, gamma ramp; compared with Xbox footage |
-| Audio | A DirectSound / XACT replacement mixes the game's streams; 3D positioning is not done yet |
+| Audio | A DirectSound / XACT replacement mixes the game's streams, with distance and direction for sounds in the level; reverb and filters are not done yet |
 | Movies (XMV) | The intro, the trailer, the extras and the moving background of the menus play at the right speed; optional HD movies, made on your PC |
 | Installer and launcher | Built: installs from your disc image, all display and graphics settings |
 | PC graphics settings | Built: ray and path traced lighting, materials, upscaling (FSR 3, DLSS), frame generation, HDR, fog, field of view; tried on one NVIDIA card only, see [Launcher and settings](#launcher-and-settings) |

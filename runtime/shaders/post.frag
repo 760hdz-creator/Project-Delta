@@ -100,7 +100,7 @@ void main() {
         lt = (p.opt.z == 2.0 ? ray.rgb : grow(light_tex, c).rgb) * p.par.x;
         // soft-capped by the headroom a pixel has: bright walls keep their texture instead of turning white
         vec3 ad = bs * lt + lt * 0.03;
-        float lb = dot(bs, vec3(0.299, 0.587, 0.114)), la = dot(ad, vec3(0.299, 0.587, 0.114)), hr = max(0.92 - lb, 0.0);
+        float lb = dot(bs, vec3(0.299, 0.587, 0.114)), la = dot(ad, vec3(0.299, 0.587, 0.114)), hr = max(0.9 - lb, 0.0) * mix(0.8, 0.2, smoothstep(0.25, 0.7, lb));   // little on what is bright: a hologram stays readable
         if (la > 1e-4) bs += ad * (hr > 1e-4 ? hr * (1.0 - exp(-la / hr)) / la : 0.0);
     }
     if (p.par.y > 0.0) {

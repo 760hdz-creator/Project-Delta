@@ -287,7 +287,7 @@ void main() {
         } else if (fg == 0u) o_fog = V(4).a;
         else o_fog = V(5).x;
     }
-    if (FX != 0u) {
+    if ((FX & 15u) != 0u) {
         vec4 p = V(0), n = vec4(V(2).xyz, 0.0), e = vec4(dot(D.mv[0], p), dot(D.mv[1], p), dot(D.mv[2], p), dot(D.mv[3], p));
         o_e = e.xyz / (e.w != 0.0 ? e.w : 1.0);
         o_n = vec3(dot(D.imv[0], n), dot(D.imv[1], n), dot(D.imv[2], n));

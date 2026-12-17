@@ -1691,6 +1691,7 @@ static VkSampler get_sampler(int i, int rect) {
 typedef struct {
     uint32_t blend_en, sf, df, eq, cmask, topo, has_z, zclamp, spec, samples, fx;   /* spec: index + 1 in fspecs, 0 = the interpreter; fx: nv2a.frag FX */
 } PipeKey;
+enum { FX_HUD_SOLID = 16, FX_HUD_OVER = 32, FX_HUD_ADD = 64, FX_HUD = 112 };   /* PipeKey.fx: a HUD draw, frame generation */
 typedef struct { PipeKey key; VkPipeline p; } PipeEntry;
 static PipeEntry pipes[1024]; static int n_pipes;
 /* One combiner setup baked into pipelines (nv2a.frag SPEC): control, final cw0/1, texture modes, alpha test, 4 stages. */
@@ -1785,7 +1786,13 @@ static VkPipeline make_pipeline(const PipeKey *k) {
     ba.srcColorBlendFactor = blend_factor(k->sf, 0); ba.dstColorBlendFactor = blend_factor(k->df, 0);
     ba.srcAlphaBlendFactor = blend_factor(k->sf, 1); ba.dstAlphaBlendFactor = blend_factor(k->df, 1);
     ba.colorBlendOp = ba.alphaBlendOp = blend_op(k->eq);
-    uint32_t m = k->cmask;   /* NV097 color mask: A 0x01000000, R 0x00010000, G 0x00000100, B 0x00000001 */
+    uint32_t hud = k->fx & FX_HUD;   /* alpha: how much of the scene the HUD covers (fx_fg.h) */
+    if (hud) {
+        ba.srcAlphaBlendFactor = hud == FX_HUD_ADD ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;
+        ba.dstAlphaBlendFactor = hud == FX_HUD_ADD ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+    uint32_t m = k->cmask | (hud ? 0x01000000 : 0);   /* NV097 color mask: A 0x01000000, R 0x00010000, G 0x00000100, B 0x00000001 */
     ba.colorWriteMask = ((m >> 16) & 1 ? VK_COLOR_COMPONENT_R_BIT : 0) | ((m >> 8) & 1 ? VK_COLOR_COMPONENT_G_BIT : 0) |
                         (m & 1 ? VK_COLOR_COMPONENT_B_BIT : 0) | ((m >> 24) & 1 ? VK_COLOR_COMPONENT_A_BIT : 0);
     VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -2657,6 +2664,7 @@ static int fl_pass(VkCommandBuffer cb, Frame *f, const FxUBO *base, int mode, fl
     barrier(cb, &fl_im[to], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return 1;
 }
+static int fxl_carry(const float *pj);   /* below, with the motion vectors */
 static int fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDescriptorImageInfo depth, int lit, int foggy, VkDescriptorImageInfo more[3]) {
     static float k_light = -1, k_bloom, k_haze, k_mist, k_eye;   /* tuning in percent (debug) */
     if (k_light < 0) {
@@ -2671,7 +2679,7 @@ static int fx_light(VkCommandBuffer cb, Frame *f, FxUBO *u, VkRect2D area, VkDes
     int w = (int)u->rt[0], h = (int)u->rt[1], lines = 480;
     int d = h / lines < 1 ? 1 : h / lines, lw = w / d, lh = h / d;   /* light and fog at the game's own size: they are smooth */
     FxUBO c = *u;   /* passes read this copy, u lies in write-combined memory: only written from here on */
-    int n = fxl_finish(c.lp, c.lc);
+    int n = fxl_finish(c.lp, c.lc, fxl_carry(fx_views[0].proj));
     fxl_upward(c.up);
     c.up[3] = k_eye;
     c.fog[0] = 0.00009f * k_haze * (float)g_fx_fog; c.fog[1] = 0.0009f * k_mist * (float)g_fx_fog; c.fog[2] = 60; c.fog[3] = 5000;
@@ -2759,6 +2767,25 @@ static void fx_before_clear(uint32_t flags) {
 }
 
 #include "fx_motion.h"
+/* The lights kept from the last frame are where they were seen then: into this frame's view, or turning the head would lose
+ * them all. Returns 1 when the camera jumped, -1 when its move is not known. */
+static int fxl_carry(const float *pj) {
+    static float was[6];
+    static uint32_t frame;
+    int known = g_motion && mo_ok, cut = known ? mo_reset : -1;
+    double inv[4][4];
+    if (known && !mo_reset && frame == frame_no - 1 && mo_inv(mo_c2p, inv)) {
+        for (int i = 0; i < fxl_np; i++) {
+            float *p = fxl_prev[i].p;
+            double q[4] = {p[0] * was[0] + was[2] * p[2], p[1] * was[1] + was[3] * p[2], was[4] * p[2] + was[5], p[2]}, o[4];
+            mo_at(inv, q, o);
+            p[0] = (float)((o[0] - pj[2] * o[3]) / pj[0]); p[1] = (float)((o[1] - pj[3] * o[3]) / pj[1]); p[2] = (float)o[3];
+        }
+    }
+    memcpy(was, pj, sizeof was);
+    frame = frame_no;
+    return cut;
+}
 #include "fx_rt.h"
 #include "fx_up.h"
 static void color_copy(VkCommandBuffer cb, Img *from, Img *to, int w, int h);
@@ -3281,6 +3308,22 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
         }
     }
 
+    {   /* RC_MESHDUMP=N: the vertices, matrix and texture of every draw of frame N to out/mesh.bin (debug) */
+        static int md = -1; static FILE *mf;
+        if (md < 0) { const char *e = getenv("RC_MESHDUMP"); md = e ? atoi(e) : 0; }
+        if (md && (int)frame_no == md) {
+            if (!mf) mf = fopen("out/mesh.bin", "wb");
+            uint32_t tf = KREG(K_TEX_FORMAT(0)), tc = tf >> 8 & 0xFF, n_px = (1u << (tf >> 20 & 15)) << (tf >> 24 & 15);
+            uint32_t ta = (nv2a_dma_base(KREG((tf & 3) == 2 ? K_DMA_B : K_DMA_A)) + KREG(K_TEX_OFFSET(0))) & 0x03FFFFFF;
+            uint32_t tl = tc == 0x0C ? n_px / 2 : tc == 0x0E || tc == 0x0F ? n_px : 0;
+            uint32_t h[10] = {g_draw_idx, nv, ni, u->mode[0], tf, tl, KREG(K_CULL_EN) | KREG(K_CULL_FACE) << 16, KREG(K_DEPTH_FUNC), KREG(K_BLEND_EN), KREG(K_ALPHA_TEST_EN)};
+            if (mf) {
+                fwrite(h, 4, 10, mf); fwrite(u->comp, 4, 16, mf); fwrite(g_mem + ta, 1, tl, mf);
+                for (uint32_t i = 0; i < nv; i++) { fwrite(VA(v, i, 0), 4, 4, mf); fwrite(VA(v, i, 9), 4, 4, mf); fwrite(VA(v, i, 3), 4, 4, mf); }
+                fwrite(idx, 4, ni, mf); fflush(mf);
+            }
+        }
+    }
     {   /* RC_DRAWLOG=N: log every draw of frame N (state, first vertices, vertex program) */
         static int dl = -1;
         static int dn = 1;   /* RC_DRAWLOGN=<count>: that many frames from N on */
@@ -3422,6 +3465,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
     if (!u->mode[3]) k.spec = fspec_index(u->comb, u->tmode, u->alpha[2] > 0 ? 1 + (uint32_t)u->alpha[1] : 0);
     if (g_cap_dbg) k.blend_en = 0;   /* draw ids: the last draw wins */
     if (!k.blend_en) k.sf = k.df = k.eq = 0;
+    if (fg_hud_on()) k.fx |= !k.blend_en || !k.df ? FX_HUD_SOLID : k.df == 1 || k.eq != 0x8006 ? FX_HUD_ADD : FX_HUD_OVER;
     VkPipeline p = get_pipeline(&k);
     if (!p) return;
     VkCommandBuffer cb = CMD();
@@ -3499,6 +3543,7 @@ static void draw_impl(int topo, const float (*v)[4], uint32_t nv, const uint32_t
 static void clear_impl(uint32_t flags) {
     if (!ready()) return;
     if (!select_targets()) return;
+    if (flags & 0xF0) fg_cleared();
     fx_before_clear(flags);
     begin_rendering();
     uint32_t h = KREG(K_CLEAR_RECT_H), v = KREG(K_CLEAR_RECT_V);
@@ -4020,7 +4065,7 @@ static void picture_to(VkCommandBuffer cb, Frame *f, Surface *s, VkImage win, in
                       {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
     vkCmdBlitImage(cb, shown->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
 }
-/* frame generation: the same picture without the HUD in fg_hud, vectors and depth in the window's size */
+/* frame generation: the same picture without the HUD in fg_hud, the HUD in fg_ui, vectors and depth in the window's size */
 static int fg_picture(VkCommandBuffer cb, Frame *f, Surface *s, int dx, int dy, int dw, int dh) {
     if (!fg_images((int)sc_ext.width, (int)sc_ext.height)) return 0;
     barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -4034,7 +4079,7 @@ static int fg_picture(VkCommandBuffer cb, Frame *f, Surface *s, int dx, int dy, 
     picture_to(cb, f, &t, fg_hud.img, dx, dy, dw, dh);
     fg_scene = t.color;
     barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    return fg_map(cb, f, dx, dy, dw, dh);
+    return fg_layer(cb, f, s, dx, dy, dw, dh) && fg_map(cb, f, dx, dy, dw, dh);
 }
 
 /* for the in-game menu: what works here. 0 = AMD FSR 3, 1 = NVIDIA DLSS, 2 = NVIDIA Reflex, 3 = frame generation, 4 = NVIDIA's frame
@@ -4121,16 +4166,25 @@ static void submit_and_present(Surface *s) {
             int ok = sc_fg && fg_scene_ok && !menu_px && fg_in_chain(s->addr) && !conv;
             if (ok && fg_taken != (int)s->addr) fg_take(s);   /* no HUD in this frame */
             barrier(cb, &s->color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-            picture_to(cb, f, s, win, dx, dy, dw, dh);
+            if (ok && fg_images((int)sc_ext.width, (int)sc_ext.height)) {   /* fg_layer reads it again: the window's own image may not allow that */
+                barrier(cb, &fg_full, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                vkCmdClearColorImage(cb, fg_full.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rg);
+                raw_barrier(cb, fg_full.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                picture_to(cb, f, s, fg_full.img, dx, dy, dw, dh);
+                barrier(cb, &fg_full, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sc_ext.width, sc_ext.height, 1}};
+                vkCmdCopyImage(cb, fg_full.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+            } else { ok = 0; picture_to(cb, f, s, win, dx, dy, dw, dh); }
             fg_ok = ok && fg_scene_ok && fg_picture(cb, f, s, dx, dy, dw, dh);
             fg_jx = mo_jx * (float)dw / (float)(mo_wh[0] ? mo_wh[0] : 1); fg_jy = mo_jy * (float)dh / (float)(mo_wh[1] ? mo_wh[1] : 1);
             static int view = -1;
             if (view < 0) { const char *e = getenv("RC_FGVIEW"); view = e ? atoi(e) : 0; }
-            if (view == 2 && fg_ok) {
-                barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            if (view >= 2 && fg_ok) {
+                Img *vi = view == 3 ? &fg_ui : &fg_hud;
+                barrier(cb, vi, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sc_ext.width, sc_ext.height, 1}};
-                vkCmdCopyImage(cb, fg_hud.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
-                barrier(cb, &fg_hud, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                vkCmdCopyImage(cb, vi->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, win, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+                barrier(cb, vi, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
         }
         if (menu_px) {   /* in-game menu panel (menu.c), centered, opaque */
@@ -4195,12 +4249,13 @@ static void submit_and_present(Surface *s) {
         if (sc_fg == 1) fg_prepare(cb, fg_ok, fg_jx, fg_jy);
         else if (sc_fg == 4) {
             const uint32_t ro = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-            SlImage im[3]; SlCamera k;
+            SlImage im[4]; SlCamera k;
             memset(im, 0, sizeof im); memset(&k, 0, sizeof k);
             if (fg_ok) {
                 im[0] = (SlImage){(void *)fg_hud.img, (void *)fg_hud.view, (uint32_t)sc_fmt, ro, use, sc_ext.width, sc_ext.height};
                 im[1] = (SlImage){(void *)mo_img.img, (void *)mo_img.view, VK_FORMAT_R16G16_SFLOAT, ro, use, (uint32_t)mo_wh[0], (uint32_t)mo_wh[1]};
                 im[2] = (SlImage){(void *)fg_depth->img, (void *)fg_depth->view, VK_FORMAT_R32_SFLOAT, ro, use, (uint32_t)mo_wh[0], (uint32_t)mo_wh[1]};
+                im[3] = (SlImage){(void *)fg_ui.img, (void *)fg_ui.view, (uint32_t)sc_fmt, ro, use, sc_ext.width, sc_ext.height};
                 up_camera(&k, fg_proj, (float)fg_gw, (float)fg_gh, mo_wh[0], mo_wh[1]);
             }
             sl_fg_frame(cb, im, &k, fg_ok, 1, sc_ext.width, sc_ext.height, (uint32_t)sc_fmt, sc_count);
@@ -4222,6 +4277,7 @@ static void submit_and_present(Surface *s) {
     VkResult sr = q_submit(1, &si, f->fence);
     if (sr != VK_SUCCESS) { LOG("[gpu] vkQueueSubmit failed %d\n", sr); gpu_ok = -1; return; }
     if (shoot) {
+        uint64_t t_shot = sched_now_100ns();
         q_idle();
         char path[192];
         const char *pre = getenv("RC_SHOTPREFIX");   /* RC_SHOTPREFIX=<path prefix>: default out/shot_ */
@@ -4261,6 +4317,7 @@ static void submit_and_present(Surface *s) {
             fclose(fp);
             LOG("[gpu] screenshot %s (%u draws)\n", path, g_draw_idx);
         }
+        sched_pause_add(sched_now_100ns() - t_shot);   /* the game does not see it: shots of frames in a row are neighbours */
     }
     if (img != UINT32_MAX) {
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 1, &sc_done[img], 1, &swapchain, &img, 0};

@@ -124,7 +124,7 @@ UE2's loader throws and catches (e.g. "Can't resolve package name": no Entry map
   made the second run loop forever. nv2a.c stalls at the NOP; kernel_service_interrupts_now() runs the ISR + DPC at
   once on the current guest thread (the driver busy-waits in RAM for push buffer space without yielding).
 - kernel.c: interrupts raised before their ISR is connected stay pending (level-triggered).
-- dsound.c: XACT 3D calc (0x329AAA Calculate3D, 0x328C7C GetVoiceData) stubbed (no 3D voices). MAX_STREAMS 64
+- dsound.c: XACT 3D calc (0x329AAA Calculate3D, 0x328C7C GetVoiceData) was stubbed until 2026-12-16; lifted now, see the play-test fixes. MAX_STREAMS 64
   (the Prologue creates hundreds of streams; check for a leak). gpu_vulkan.c VTX_RING 256 MB (96 MB overflowed).
 - New Game: RC_INPUT 30:START:0.6,46:DOWN:0.6,49:A:0.6,58:A:0.6,64:A:0.6,70:A:0.6,76:A:0.6,82:A:0.6 loads PRO.ctm;
   the intro cinematic renders (commando silhouettes on gray) and runs 200 s with no fatal.
@@ -437,3 +437,29 @@ files in game/Movies, not Bink).
 - Check: RC_VBLOG=1 (blanks raised and counted, must stay within a few), RC_XMVLOG=1 (movie time against real time). Eight
   intro runs in a row played to the end. Levels: 4195 of 4200 counted at 60 fps.
 - A screenshot takes up to 0.9 s at scale 3 and disturbs a movie: use RC_SHOT=999999 in movie tests.
+
+## Play-test fixes (2026-12-16)
+Played at 4K, scale 6, RC_FX=3, RC_PBR, RC_SMOOTH, RC_FG=4. Reported: faces without eyes, grainy armour, flicker, ghosting, uneven and choppy sound.
+- Faces and armour: the made-up relief (nv2a.frag fx_relief) took its height from single texels of the HD textures. It reads a
+  blurred level now, and is weaker on figures.
+- Flicker: the lights made from glowing sprites (fx_light.h) jumped from frame to frame. Last frame's lights are carried into this
+  frame's view (fxl_carry) and large ones change slowly. post.frag lifts bright things less (holograms went white).
+  Changing pixels, mean: GEO_01A 2.49 to 2.02 % (effects off 0.90), GEO_03A 5.94 to 4.83 % (off 4.80). GEO_01A still has one
+  brightness step near frame 3313 that is larger than without effects (7.1 against 4.5 of 255).
+- Ghosting: frame generation guessed the HUD from the picture with and without it. The visor is see-through: dark doubles, and torn
+  figures behind it. The HUD is a layer of its own now (fx_fg.h): HUD draws keep their coverage in the surface's alpha (PipeKey.fx
+  FX_HUD_*), fg_ui = with - (1 - coverage) * without. AMD: the frame is made without HUD, fg_over() lays it on top. NVIDIA: gets the
+  layer (kBufferTypeUIColorAndAlpha). RC_FGVIEW=3 shows it. AMD's frames were looked at; NVIDIA's accepted the layer without an
+  error, but its frames were not seen.
+  The game's order after the scene: scene and glow to the back buffer, HUD layer into the cleared first surface, helmet (opaque, then
+  additive), the HUD layer (premultiplied). A surface the game clears leaves the chain (fg_cleared).
+- Sound: every placed sound played at full level from the middle. The library's own 3D calculator is lifted (lift.py DSOUND_LIFT,
+  table of functions at 0x345804), and dsound.c applies Set3DVoiceData / Use3DVoiceData: distance, cone, front and back, doppler,
+  direction (level only, no head filters). Stream SetPitch works. Volume changes are ramped over a block.
+  "[dsound] n gaps in streams" in the log = the game fed a stream too late. None at 32 fps and up; RC_FPS=30 had 3 while loading.
+  The recorded mix has no clicks, no clipping. Still without effect: SetFilter, SetEG, SetLFO, reverb.
+- Freeze, sound gone too: D3D waits at 0x39A850 until register 0x400B10 and the fence number in memory agree. Subchannel 5 method 0x310
+  writes that register; nv2a.c ignored it. Only when the push buffer gets full, so now and then (about 2 of 16 runs, more at low
+  frame rates). Checked: 530,000 fences in PRO, GEO_01A, GEO_03A, none differ. The wait itself did not come up again in 7 runs.
+- RC_THREADDUMP=60 in test runs finds such a freeze: symbolize the host addresses with llvm-symbolizer (base 0x140000000).
+- Frame rate at these settings in GEO_03A: 32 to 45 fps with a view full of figures, 60 otherwise (RTX 4080 SUPER).

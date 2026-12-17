@@ -53,7 +53,12 @@ DSOUND_RANGE = (0, 0)
 DSOUND_HLE = True
 # pure helpers: XAudioCreatePcmFormat/AdpcmFormat (wrappers 32745F/327464), XMediaPacket completion shared with XPP
 DSOUND_LIFT = {0x32745F, 0x32A702, 0x327464, 0x32A74C, 0x32C200, 0x32C21E,
-               0x32A86B, 0x32A876, 0x32D734, 0x32D73F}   # CRT initializers (table 0x42D2CC): store globals
+               0x32A86B, 0x32A876, 0x32D734, 0x32D73F,
+               # the 3D calculator (Calculate3D, GetVoiceData): pure math on the game's structures; the runtime fills its
+               # table of functions (0x345804, dsound.c calc3d_table) and applies the result (Set3DVoiceData)
+               0x327169, 0x32718E, 0x3271EB, 0x3271F4, 0x327241, 0x32726A, 0x3272A1, 0x3272C1, 0x3272F5, 0x327317, 0x328093,
+               0x328C7C, 0x329789, 0x329AAA, 0x32A881, 0x32A8A8, 0x32A8DF, 0x32A928, 0x32A965, 0x32A9AE, 0x32AB11, 0x32ABA7,
+               0x32ABF2, 0x32AD03, 0x32AD93, 0x32AE62, 0x32AF04, 0x32AF7D, 0x32CFE2, 0x32D06B, 0x330058, 0x3303E4, 0x33057C}   # CRT initializers (table 0x42D2CC): store globals
 TEXT_BASE = 0x11000    # lowest code address; from configure(xbe)
 
 

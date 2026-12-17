@@ -225,16 +225,21 @@ float fx_gloss(vec3 c) {
     return g * g * smoothstep(0.02, 0.55, hi);
 }
 // the normal leaned by the texture: its bright parts are taken as higher
-vec3 fx_relief(vec3 n, vec4 t0) {
+// size: the size the texture is looked at with. Figures take a coarse one and a low relief: on a 2048 HD armour every painted
+// scratch became a bump (a helmet like sandpaper), and the dark eyes of a face became holes
+vec3 fx_relief(vec3 n, float size, float high) {
     vec2 uv = i_t0.xy / (i_t0.w != 0.0 ? i_t0.w : 1.0), dx = dFdx(uv), dy = dFdy(uv), ts = vec2(textureSize(tex0, 0));
+    float lod = max(0.0, log2(max(ts.x, ts.y) / size));
+    ts /= exp2(lod);
     vec3 px = dFdx(i_e), py = dFdy(i_e);
     float s = max(1.0, 1.0 / max(max(length(dx * ts), length(dy * ts)), 1e-4));   // at least a texel apart
     if (s > 64.0) return n;
-    float h = fx_luma(t0.rgb), hx = fx_luma(texture(tex0, uv + dx * s).rgb) - h, hy = fx_luma(texture(tex0, uv + dy * s).rgb) - h;
+    lod = max(lod, textureQueryLod(tex0, uv).y);
+    float h = fx_luma(textureLod(tex0, uv, lod).rgb), hx = fx_luma(textureLod(tex0, uv + dx * s, lod).rgb) - h, hy = fx_luma(textureLod(tex0, uv + dy * s, lod).rgb) - h;
     vec3 r1 = cross(py, n), r2 = cross(n, px);
     float det = dot(px, r1);
     if (abs(det) < 1e-9) return n;
-    vec3 g = (hx * r1 + hy * r2) * (sign(det) / (abs(det) * s)) * 1.6;            // 1.6 units from black to white
+    vec3 g = (hx * r1 + hy * r2) * (sign(det) / (abs(det) * s)) * high;           // units from black to white
     float l = length(g);
     return normalize(n - g * (0.55 / (0.55 + l)));
 }
@@ -244,7 +249,8 @@ vec4 fx_shade(vec4 t0, uint m0, vec4 d0) {
     if (dot(i_n, i_n) < 0.25) return d0;
     bool tex = (FX & 2u) != 0u && m0 == 1u;
     float gl = 0.0, pw = 24.0;
-    if (tex) { nb = fx_relief(n, t0); gl = fx_gloss(t0.rgb); pw = 12.0 + 44.0 * gl; }
+    bool fig = (FX & 8u) != 0u;
+    if (tex) { nb = fx_relief(n, fig ? 256.0 : 512.0, fig ? 0.4 : 1.2); gl = fx_gloss(t0.rgb); pw = 12.0 + 44.0 * gl; }
     float nv = clamp(dot(nb, v), 0.0, 1.0), fr = 1.0 - nv;
     if ((FX & 8u) != 0u && (FX & 3u) != 0u) {
         vec3 c = D.lamb.rgb, spec = vec3(0.0);
@@ -337,7 +343,8 @@ void main() {
         if (!p) discard;
     }
     o.a *= D.alpha.w;
-    if (FX != 0u) {
+    if ((FX & 16u) != 0u) o.a = 1.0;   // the HUD, drawn without blending: covers what is behind it (fx_fg.h)
+    if ((FX & 15u) != 0u) {
         float fogf = D.fogp.z != 0.0 ? clamp(i_fog, 0.0, 1.0) : 1.0;
         o.rgb = clamp(o.rgb * mix(1.0, fx_mul, fogf) + (o.rgb * fx_sheen.x + fx_add * (o.a > 0.0 ? 1.0 : 0.0)) * fogf, 0.0, 1.0);
     }

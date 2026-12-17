@@ -70,6 +70,8 @@ typedef struct {
     int32_t bin_vol[32];         /* level per bin, hundredths of a dB */
     float gl, gr;                /* resulting gain in the stereo output (levels_update) */
     int kind;                    /* MIX_*: which player mix trim applies */
+    int use3d;                   /* Use3DVoiceData */
+    struct { int32_t dist, cone, front, back, pitch; float az, el; } d3;   /* Set3DVoiceData: hundredths of a dB; degrees, right and up */
 } Levels;
 enum { MIX_NONE, MIX_SFX, MIX_VOICE, MIX_MUSIC };
 
@@ -84,6 +86,7 @@ typedef struct {
     Levels lv;
     int playing, looping;
     double pos;                  /* in frames */
+    float cl, cr;                /* gain at the end of the last block; below 0: start at the voice's own */
     int32_t adpcm_block;         /* decoded block cache */
     int16_t adpcm[2 * 65];
 } Voice;
@@ -114,6 +117,9 @@ typedef struct {
     uint8_t *fifo;               /* raw packet bytes in fmt */
     uint32_t rd, wr;             /* byte counters, wrap at FIFO_BYTES */
     double frac;                 /* fractional source frame */
+    uint32_t freq;               /* SetPitch; 0 = fmt.rate */
+    float cl, cr;                /* as in Voice */
+    double dry;                  /* when it ran dry (host ms); 0: it did not, or was flushed */
     int started;                 /* mixing (RC_AVSYNCLOG: logs the first sample after an underrun) */
     double av_t0, av_last, av_log;  /* RC_AVSYNCLOG: first sample / last mix / last log (host ms) */
     uint64_t av_frames;          /* RC_AVSYNCLOG: source frames played since av_t0 */
@@ -267,6 +273,12 @@ static float mix_trim(int kind) {
     return t[kind & 3];
 }
 
+/* The 3D part of a voice's volume. XACT gives a stream the distance and cone, and the direction to the mix-in buffer the
+ * stream plays into (its own 3D calculator is lifted, recomp/lift.py DSOUND_LIFT). Without it every sound of the level was
+ * as loud as if it were next to you. */
+static int32_t vol3d(const Levels *lv) { return lv->use3d ? lv->d3.dist + lv->d3.cone : 0; }
+static double pitch3d(const Levels *lv) { return lv->use3d && lv->d3.pitch ? exp2(lv->d3.pitch / 4096.0) : 1; }
+
 static void levels_update(Levels *lv) {
     static const float left[10]  = {1, 0, 0.7071f, 0, 0.7071f, 0, 1, 0, 0.7071f, 0};
     static const float right[10] = {0, 1, 0.7071f, 0, 0, 0.7071f, 0, 1, 0, 0.7071f};
@@ -274,9 +286,15 @@ static void levels_update(Levels *lv) {
     for (int i = 0; i < lv->nbins; i++) {
         int b = lv->bins[i];
         if (b >= 10) continue;
-        float g = db_gain(lv->volume - lv->headroom + lv->bin_vol[b]);
+        int32_t d = vol3d(lv);
+        if (lv->use3d && b >= 6) d += b < 8 ? lv->d3.front : lv->d3.back;
+        float g = db_gain(lv->volume - lv->headroom + lv->bin_vol[b] + d);
         gl += left[b] * g;
         gr += right[b] * g;
+    }
+    if (lv->use3d) {   /* for the hardware's head filters: the far ear hears less */
+        float p = sinf(lv->d3.az * 0.0174533f) * cosf(lv->d3.el * 0.0174533f);
+        if (p > 0) gl *= 1 - 0.75f * p; else gr *= 1 + 0.75f * p;
     }
     int kind = lv->kind == MIX_SFX && lv->headroom != DSBHEADROOM_DEFAULT_ ? MIX_NONE : lv->kind;
     float t = mix_trim(kind);
@@ -290,6 +308,19 @@ static void levels_bin_volumes(Levels *lv, uint32_t mb) {
     uint32_t n = mb ? RD32(mb) : 0, pairs = mb ? RD32(mb + 4) : 0;
     for (uint32_t i = 0; pairs && i < n && i < 32; i++)
         lv->bin_vol[RD32(pairs + i * 8) & 31] = (int32_t)RD32(pairs + i * 8 + 4);
+    levels_update(lv);
+}
+
+/* Set3DVoiceData: DS3DVOICEDATA {flags, distance, cone, front, back, 2 center, 2 reverb, pitch, azimuth, elevation, ...}.
+ * Only the parts whose flag is set are meant. */
+static void levels_3d(Levels *lv, uint32_t p) {
+    if (!p) return;
+    uint32_t f = RD32(p);
+    if (f & 1) lv->d3.dist = (int32_t)RD32(p + 4);
+    if (f & 2) lv->d3.cone = (int32_t)RD32(p + 8);
+    if (f & 4) { lv->d3.front = (int32_t)RD32(p + 12); lv->d3.back = (int32_t)RD32(p + 16); }
+    if (f & 0x20) lv->d3.pitch = (int32_t)RD32(p + 36);
+    if (f & 0x40) { uint32_t a = RD32(p + 40), e = RD32(p + 44); memcpy(&lv->d3.az, &a, 4); memcpy(&lv->d3.el, &e, 4); }
     levels_update(lv);
 }
 
@@ -332,8 +363,10 @@ static void mix_voice(Voice *v, float *out, int n) {
     uint32_t frames = fmt_frames(&v->fmt, v->bytes);
     if (!v->data || !frames) { v->playing = 0; return; }
     uint32_t rate = v->freq ? v->freq : v->fmt.rate;
-    double step = (double)rate / OUT_RATE;
-    float gl = v->lv.gl, gr = v->lv.gr;
+    double step = (double)rate / OUT_RATE * pitch3d(&v->lv);
+    if (v->cl < 0) { v->cl = v->lv.gl; v->cr = v->lv.gr; }
+    float gl = v->cl, gr = v->cr, dl = (v->lv.gl - gl) / n, dr = (v->lv.gr - gr) / n;   /* a step in the volume clicks */
+    v->cl = v->lv.gl; v->cr = v->lv.gr;
     for (int i = 0; i < n; i++) {
         if (v->pos >= frames) {
             if (!v->looping) { v->playing = 0; v->pos = 0; return; }
@@ -345,19 +378,20 @@ static void mix_voice(Voice *v, float *out, int n) {
         voice_frame(v, k1, &l1, &r1);
         voice_frame(v, k, &l, &r);
         l += (l1 - l) * t; r += (r1 - r) * t;
-        out[2 * i] += l * gl;
-        out[2 * i + 1] += r * gr;
+        out[2 * i] += l * (gl += dl);
+        out[2 * i + 1] += r * (gr += dr);
         v->pos += step;
     }
 }
 
+static int g_gaps; static double g_gap_ms;   /* streams that ran dry and went on */
 static void mix_stream(Stream *s, float *out, int n) {
     if (!s->guest || s->paused || !s->fifo) return;
     float gl = s->lv.gl, gr = s->lv.gr;
     if (s->outbuf) {   /* routed into a mix-in buffer: that buffer's levels (volume, 3D bins) times the stream volume */
         for (int i = 0; i < g_nvoices; i++)
             if (g_voices[i].guest == s->outbuf) {
-                float sg = db_gain(s->lv.volume);
+                float sg = db_gain(s->lv.volume + vol3d(&s->lv));
                 gl = g_voices[i].lv.gl * sg;
                 gr = g_voices[i].lv.gr * sg;
                 break;
@@ -365,18 +399,24 @@ static void mix_stream(Stream *s, float *out, int n) {
     }
     const Fmt *f = &s->fmt;
     if (f->tag != WAVE_FORMAT_PCM_ || !f->block_align) return;
-    double step = (double)f->rate / OUT_RATE;
+    double step = (double)(s->freq ? s->freq : f->rate) / OUT_RATE * pitch3d(&s->lv);
+    if (!s->started) { s->cl = gl; s->cr = gr; }
+    float tl = gl, tr = gr, dl = (gl - s->cl) / n, dr = (gr - s->cr) / n;
+    gl = s->cl; gr = s->cr; s->cl = tl; s->cr = tr;
     for (int i = 0; i < n; i++) {
         if (s->wr - s->rd < f->block_align) {   /* underrun */
             if (s->started && avlog()) {
                 s->av_starves++;
                 if (s->callback) LOG("[avsync] %.1f ms stream %08X ran dry\n", host_ms(), s->guest);
             }
+            if (s->started) s->dry = host_ms();
             s->started = 0;
             return;
         }
         if (!s->started) {
             s->started = 1;
+            if (s->dry && host_ms() - s->dry < 300) { g_gaps++; g_gap_ms += host_ms() - s->dry; }   /* the game fed it too late: heard as a stutter */
+            s->dry = 0;
             if (avlog()) {
                 double now = host_ms();
                 if (now - s->av_last > 1000) { s->av_t0 = s->av_log = now; s->av_frames = 0; s->av_starves = 0; }
@@ -410,8 +450,8 @@ static void mix_stream(Stream *s, float *out, int n) {
             }
             l += (l1 - l) * t; r += (r1 - r) * t;
         }
-        out[2 * i] += l * gl;
-        out[2 * i + 1] += r * gr;
+        out[2 * i] += l * (gl += dl);
+        out[2 * i + 1] += r * (gr += dr);
         s->frac += step;
         while (s->frac >= 1.0) { s->frac -= 1.0; s->rd += f->block_align; s->av_frames++; }
     }
@@ -433,6 +473,11 @@ static float dsound_volume_gain(void) {
     return v * v;
 }
 
+/* RC_DSLOG */
+static float stream_az(const Stream *s) {
+    for (int i = 0; i < g_nvoices; i++) if (s->outbuf && g_voices[i].guest == s->outbuf) return g_voices[i].lv.use3d ? g_voices[i].lv.d3.az : 999;
+    return -999;
+}
 volatile int g_audio_hold;   /* in-game menu open: output silence, voices and streams stay where they are */
 static void mix(int16_t *dst, int n) {
     static float acc[2 * OUT_FRAMES];
@@ -446,6 +491,11 @@ static void mix(int16_t *dst, int n) {
     for (int i = 0; i < g_nvoices; i++)
         if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
     for (int i = 0; i < g_nstreams; i++) mix_stream(&g_streams[i], acc, n);
+    static int gap_t;
+    if ((gap_t += n) >= 10 * OUT_RATE) {
+        if (g_gaps) LOG("[dsound] %d gaps in streams in 10 s, %.0f ms\n", g_gaps, g_gap_ms);
+        gap_t = g_gaps = 0; g_gap_ms = 0;
+    }
     /* RC_DSLOG: once a second, what is audible (gain in dB left/right) and the peak before the clamp */
     static int frames;
     static float peak;
@@ -456,12 +506,12 @@ static void mix(int16_t *dst, int n) {
             frames = 0; peak = 0;
             for (int i = 0; i < g_nvoices; i++)
                 if (g_voices[i].playing)
-                    LOG("[dsound]   voice %08X ch %u %.1f / %.1f dB\n", g_voices[i].guest, g_voices[i].fmt.channels,
+                    LOG("[dsound]   voice %08X 3d %d dist %d front %d az %.0f ch %u %.1f / %.1f dB\n", g_voices[i].guest, g_voices[i].lv.use3d, g_voices[i].lv.d3.dist, g_voices[i].lv.d3.front, g_voices[i].lv.d3.az, g_voices[i].fmt.channels,
                         20 * log10f(g_voices[i].lv.gl + 1e-5f), 20 * log10f(g_voices[i].lv.gr + 1e-5f));
             for (int i = 0; i < g_nstreams; i++)
                 if (g_streams[i].guest && g_streams[i].started)
-                    LOG("[dsound]   stream %08X ch %u %.1f / %.1f dB\n", g_streams[i].guest, g_streams[i].fmt.channels,
-                        20 * log10f(g_streams[i].lv.gl + 1e-5f), 20 * log10f(g_streams[i].lv.gr + 1e-5f));
+                    LOG("[dsound]   stream %08X 3d %d dist %d cone %d pitch %d out %08X az %.0f ch %u %.1f / %.1f dB\n", g_streams[i].guest, g_streams[i].lv.use3d, g_streams[i].lv.d3.dist, g_streams[i].lv.d3.cone, g_streams[i].lv.d3.pitch, g_streams[i].outbuf, stream_az(&g_streams[i]), g_streams[i].fmt.channels,
+                        20 * log10f(g_streams[i].cl + 1e-5f), 20 * log10f(g_streams[i].cr + 1e-5f));
         }
     }
     LeaveCriticalSection(&g_lock);
@@ -609,6 +659,7 @@ static void stream_complete(X86Context *c, Stream *s) {
 static void stream_flush(X86Context *c, Stream *s) {
     EnterCriticalSection(&g_lock);
     s->rd = s->wr;
+    s->dry = 0; s->started = 0;
     LeaveCriticalSection(&g_lock);
     while (s->qn) stream_complete_head(c, s, XMEDIAPACKET_STATUS_FLUSHED);
 }
@@ -717,6 +768,7 @@ static uint32_t create_buffer(uint32_t d) {
     v->guest = mem_alloc(0x40, 16);
     read_fmt(wfx, &v->fmt);
     v->adpcm_block = -1;
+    v->cl = v->cr = -1;
     v->lv.headroom = DSBHEADROOM_DEFAULT_;
     v->lv.kind = MIX_SFX;
     levels_mix_bins(&v->lv, RD32(d + 16), (flags & 0x10) != 0);
@@ -811,12 +863,20 @@ static void voice_props(uint32_t p, const Levels *lv, int32_t pitch) {
 
 static uint32_t pitch_to_freq(int32_t pitch) { return (uint32_t)(48000.0 * exp2((double)pitch / 4096.0) + 0.5); }
 
+/* the functions the lifted 3D calculator calls (0x32B099 fills this table in the library) */
+static void calc3d_table(void) {
+    static const uint32_t fn[10] = {0x32A965, 0x32A9AE, 0x32AB11, 0x32ABA7, 0x32ABF2, 0x32AD03, 0x32AD93, 0x32AE62, 0x32AF04, 0x32AF7D};
+    for (int i = 0; i < 10; i++) WR32(0x345804 + 4 * i, fn[i]);
+    WR32(0x34582C, 3);
+}
+
 /* Entry points: the C wrappers other sections call (tools/ds_map.py; argument counts from each wrapper's ret). */
 int dsound_hle(X86Context *c, uint32_t va) {
     switch (va) {
     case 0x32A502: /* HRESULT DirectSoundCreate(LPGUID, LPDIRECTSOUND *, LPUNKNOWN) */
         dsound_init();
         if (!g_ds_obj) g_ds_obj = mem_alloc(16, 16);
+        calc3d_table();
         if (ARG(1)) WR32(ARG(1), g_ds_obj);
         LOG("[dsound] DirectSoundCreate -> %08X\n", g_ds_obj);
         ret_std(c, 3, 0);
@@ -843,6 +903,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
         return 1;
     }
     case 0x3273F6: /* VOID DirectSoundUse{Full,Light}HRTF[4Channel](void) */
+        calc3d_table();
         c->esp += 4;
         return 1;
     case 0x327415: { /* LONG XAudioCalculatePitch(DWORD dwFrequency): 4096 * log2(f / 48000) */
@@ -862,14 +923,6 @@ int dsound_hle(X86Context *c, uint32_t va) {
         return 1;
     case 0x3289FB: /* HRESULT IDirectSound_SetEffectData(this, DWORD effect, DWORD offset, LPCVOID, DWORD, DWORD) */
         ret_std(c, 6, 0);
-        return 1;
-    /* XACT 3D positioning (CDirectSound3DCalculator): the mixer has no 3D voices (Set/Use3DVoiceData have no effect),
-     * so the calculated voice data is not needed. Outputs are left unchanged. */
-    case 0x329AAA: /* Calculate3D(listener, emitter) */
-        ret_std(c, 2, 0);
-        return 1;
-    case 0x328C7C: /* GetVoiceData(listener, emitter, ?, voice data out, flags out) */
-        ret_std(c, 5, 0);
         return 1;
     case 0x328A25: /* HRESULT IDirectSound_SetMixBinHeadroom(this, DWORD bin, DWORD headroom) */
         if (dslog()) LOG("[dsound] SetMixBinHeadroom bin %u headroom %u\n", ARG(1), ARG(2));
@@ -921,11 +974,14 @@ int dsound_hle(X86Context *c, uint32_t va) {
         case 0x328C6D: voice_props(ARG(1), &s->lv, 0); break;                             /* GetVoiceProperties */
         case 0x329AA5:                                                                    /* SetFormat(LPCWAVEFORMATEX) */
             stream_format(s, ARG(1));
-            s->frac = 0;
+            s->frac = 0; s->freq = 0;
             LOG("[dsound] stream %08X SetFormat fmt %X ch %u rate %u bits %u%s\n", s->guest, s->fmt.tag, s->fmt.channels,
                 s->fmt.rate, s->fmt.bits, s->adpcm ? " (ADPCM)" : "");
             break;
-        default: break;   /* SetPitch, SetLFO, SetEG, SetFilter, Set/Use3DVoiceData: no effect */
+        case 0x328C32: s->freq = pitch_to_freq((int32_t)ARG(1)); break;                   /* SetPitch */
+        case 0x328C72: levels_3d(&s->lv, ARG(1)); break;                                  /* Set3DVoiceData */
+        case 0x328C77: s->lv.use3d = ARG(1) != 0; levels_update(&s->lv); break;           /* Use3DVoiceData */
+        default: break;   /* SetLFO, SetEG, SetFilter: no effect */
         }
         LeaveCriticalSection(&g_lock);
         if (va == 0x328C55) stream_flush(c, s);                                           /* FlushEx(REFERENCE_TIME, flags) */
@@ -970,6 +1026,7 @@ int dsound_hle(X86Context *c, uint32_t va) {
     case 0x328B21: /* Play(this, reserved, reserved, DWORD flags) */
         v->looping = (ARG(3) & DSBPLAY_LOOPING) != 0;
         if (ARG(3) & DSBPLAY_FROMSTART) v->pos = 0;
+        if (!v->playing) v->cl = v->cr = -1;
         v->playing = 1;
         break;
     case 0x328B45: /* Stop(this) */
@@ -1003,7 +1060,14 @@ int dsound_hle(X86Context *c, uint32_t va) {
         read_fmt(ARG(1), &v->fmt);
         v->adpcm_block = -1;
         break;
-    default: /* SetLFO, SetEG, SetFilter, SetLoopRegion, Set/Use3DVoiceData, SetOutputBuffer: no effect */
+    case 0x328BF5: /* Set3DVoiceData(this, LPCDS3DVOICEDATA) */
+        levels_3d(&v->lv, ARG(1));
+        break;
+    case 0x328C11: /* Use3DVoiceData(this, LPUNKNOWN or BOOL) */
+        v->lv.use3d = ARG(1) != 0;
+        levels_update(&v->lv);
+        break;
+    default: /* SetLFO, SetEG, SetFilter, SetLoopRegion, SetOutputBuffer: no effect */
         break;
     }
     LeaveCriticalSection(&g_lock);

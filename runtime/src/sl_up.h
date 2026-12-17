@@ -21,5 +21,5 @@ void sl_frame(void);               /* after Present, before the game goes on: a 
 void sl_mark(int what);            /* 1 the game's part of the frame is done, 2 before Present, 3 after it */
 int sl_dlss_size(int mode, int w, int h, int ow, int oh);           /* mode 1 DLAA, 2 Quality .. 5 Ultra Performance. Number of shifts, 0 = failed */
 int sl_dlss_run(void *cb, const SlImage img[4], const SlCamera *k); /* colour, vectors, depth, output */
-int sl_fg_frame(void *cb, const SlImage img[3], const SlCamera *k, int ok, int want, uint32_t w, uint32_t h, uint32_t fmt, uint32_t images);   /* HUD-less colour, vectors, depth */
+int sl_fg_frame(void *cb, const SlImage img[4], const SlCamera *k, int ok, int want, uint32_t w, uint32_t h, uint32_t fmt, uint32_t images);   /* HUD-less colour, vectors, depth, HUD */
 #endif

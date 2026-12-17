@@ -444,6 +444,9 @@ static void pgraph_method(uint32_t subch, uint32_t method, uint32_t data) {
         LOG("[pb] sub%u %04X = %08X\n", subch, method, data);
     if (method == 0) { sub_class[subch] = data; return; }
     if (subch == 2 || subch == 3) blit_method(subch, method, data);
+    /* D3D's fences (0x39A5D0) send this with each number: where in the push buffer, low bits of the number. When the buffer gets
+     * full it waits (0x39A850) until the register and the number in memory agree: without it the game froze for good. */
+    if (subch == 5 && method == 0x310) *reg(0x400B10) = data;
     if (subch != 0) return;   /* subchannel 0 = Kelvin (3D) */
     if (st_period) stats_method(method, data);
     g_kreg[method >> 2] = data;
@@ -659,6 +662,12 @@ uint32_t mmio_read(uint32_t a, int size) {
             break;
         case NV_PTIMER_TIME0: v = (uint32_t)(sched_now_100ns() * 100) << 5; break;
         case NV_PTIMER_TIME1: v = (uint32_t)((sched_now_100ns() * 100) >> 27); break;
+        case 0x400B10: {                                  /* the last fence (pgraph_method) */
+            static int said;
+            if (!said++) LOG("[nv2a] the game waits for a fence: %08X\n", *reg(off));
+            v = *reg(off);
+            break;
+        }
         case NV_PFB_WBC: v = *reg(off) &= ~0x10000u; break;
         /* the GPU is always idle: FIFO caches empty, pusher not busy */
         case 0x002400: v = *reg(off) | 0x10; break;       /* PFIFO_RUNOUT_STATUS: empty */

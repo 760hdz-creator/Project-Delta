@@ -3,11 +3,14 @@
  *
  * AMD: the library's swap chain replaces the normal one. Each frame: configure, prepare (reads depth and motion vectors in
  * our command buffer), present. In the present call the library asks back (fg_make_frame) for the in-between frame, and a
- * thread of its own shows it and then the real one, evenly spaced. The HUD is found by comparing the picture with the one
- * without HUD, so it is not smeared. Screens without a 3D scene (menus, movies, loading) go through as they are.
- * RC_FGVIEW=1: AMD's debug view instead of the made-up frames, 2: the picture without HUD. RC_FGSHOT=<first>,<last>[,<step>]:
+ * thread of its own shows it and then the real one, evenly spaced. The HUD
+ * is see-through (the helmet's visor), and finding it by comparing the picture with the one without HUD left dark doubles of it
+ * and tore what moved behind it. So it is a layer of its own (fg_ui): what it covers is kept in the alpha of the surface
+ * while it is drawn. The frame in between is made from the picture without HUD, and the HUD goes over it (NVIDIA: it gets
+ * the layer and does that itself). Screens without a 3D scene (menus, movies, loading) go through as they are.
+ * RC_FGVIEW=1: AMD's debug view instead of the made-up frames, 2: the picture without HUD, 3: the HUD. RC_FGSHOT=<first>,<last>[,<step>]:
  * made-up frames to out/fg_<frame>.ppm. */
-static Img fg_scene, fg_hud, fg_mv, fg_z;   /* the scene when the HUD starts; in window size: with the picture's filters, vectors, depth */
+static Img fg_scene, fg_hud, fg_mv, fg_z, fg_ui, fg_full, fg_mix[2];   /* the scene when the HUD starts; in window size: with the picture's filters, vectors, depth, the HUD (premultiplied), the whole picture */
 static int fg_scene_w, fg_scene_h, fg_wh[2];
 static int fg_taken;                      /* fg_scene holds this frame's scene: address of the surface it is from */
 static uint32_t fg_chain[8]; static int fg_nchain;   /* the scene's surface and those it was copied to */
@@ -70,11 +73,14 @@ static struct FfxApiResource fg_res(VkImage img, uint32_t fmt, uint32_t state) {
 }
 static uint32_t fg_fmt(VkFormat f) { return f == VK_FORMAT_R8G8B8A8_UNORM ? FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM : FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM; }
 
+static void fg_over(VkCommandBuffer cb, VkImage to);
 /* The library wants the in-between frame (inside the present call, on our thread). */
 static ffxReturnCode_t fg_make_frame(ffxDispatchDescFrameGeneration *d, void *u) {
     (void)u;
     if (FG.reset) d->reset = true;
+    d->presentColor = fg_res(fg_hud.img, fg_fmt(sc_fmt), FFX_API_RESOURCE_STATE_COMPUTE_READ);
     ffxReturnCode_t r = ffx.Dispatch(&FG.ctx, &d->header);
+    if (r == FFX_API_RETURN_OK) fg_over((VkCommandBuffer)d->commandList, (VkImage)d->outputs[0].resource);
     if (r != FFX_API_RETURN_OK) { if (FG.errors++ < 5) LOG("[fg] making a frame failed (%u)\n", r); return r; }
     FG.made++; FG.resets += d->reset;
     if (FG.shot && FG.map) {
@@ -93,7 +99,6 @@ static int fg_configure(int on) {
     memset(&c, 0, sizeof c);
     c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
     c.swapChain = (void *)FG.sc; c.frameGenerationCallback = fg_make_frame; c.frameGenerationEnabled = on;
-    if (on) c.HUDLessColor = fg_res(fg_hud.img, fg_fmt(sc_fmt), FFX_API_RESOURCE_STATE_COMPUTE_READ);
     if (v && *v == '1') c.flags = FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW;
     c.generationRect.width = (int)FG.w; c.generationRect.height = (int)FG.h; c.frameID = FG.id;
     FX(ffx.Configure(&FG.ctx, &c.header));
@@ -254,6 +259,24 @@ static VkResult fg_sc_images(uint32_t *n, VkImage *img) { return FG.fn.pOutGetSw
 static int fg_on_amd(void) { return 0; }
 #endif
 
+static VkPipeline fg_pipe[4];             /* fgmap.frag: to a surface, vectors, depth, to the window's format */
+static int fg_pipes(void) {
+    static VkFormat fmt;
+    if (!fx_pl && !fx_init()) return 0;
+    if (!fg_pipe[0]) fg_pipe[0] = fx_pipeline(VK_FORMAT_R8G8B8A8_UNORM, spv_fgmap_frag, sizeof spv_fgmap_frag);
+    if (!fg_pipe[1]) fg_pipe[1] = fx_pipeline(VK_FORMAT_R16G16_SFLOAT, spv_fgmap_frag, sizeof spv_fgmap_frag);
+    if (!fg_pipe[2]) fg_pipe[2] = fx_pipeline(VK_FORMAT_R32_SFLOAT, spv_fgmap_frag, sizeof spv_fgmap_frag);
+    if (!fg_pipe[3] || fmt != sc_fmt) { fg_pipe[3] = fx_pipeline(sc_fmt, spv_fgmap_frag, sizeof spv_fgmap_frag); fmt = sc_fmt; }
+    return fg_pipe[0] && fg_pipe[1] && fg_pipe[2] && fg_pipe[3];
+}
+/* is this draw part of the HUD over the scene? */
+static int fg_hud_on(void) { return sc_fg && fx_done && fg_scene_ok && cur_rt && fg_taken == (int)cur_rt->addr; }
+/* a surface of the chain that the game clears after the scene is used for something else: the HUD's own layer */
+static void fg_cleared(void) {
+    if (!fx_done || !cur_rt || !sc_fg) return;
+    for (int i = 0; i < fg_nchain; i++) if (fg_chain[i] == cur_rt->addr) fg_chain[i] = 0;
+    if (fg_taken == (int)cur_rt->addr) fg_taken = 0;
+}
 /* the surface as it is now is the scene without HUD */
 static void fg_take(Surface *s) {
     fg_taken = (int)s->addr;
@@ -261,6 +284,13 @@ static void fg_take(Surface *s) {
     int w = HP(s->aw), h = HP(s->ah);
     if (!pic_img(&fg_scene, &fg_scene_w, &fg_scene_h, w, h)) { fg_scene_ok = 0; return; }
     color_copy(CMD(), &s->color, &fg_scene, w, h);
+    VkDeviceSize o;
+    FxUBO *u = fg_pipes() ? ring_alloc(&frames[fi].ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o) : NULL;
+    if (!u) { fg_scene_ok = 0; return; }
+    memset(u, 0, sizeof *u);
+    u->opt[0] = 2;
+    VkDescriptorImageInfo t = {depth_sampler, fg_scene.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, ts[3] = {t, t, t};
+    if (!fx_pass(fg_pipe[0], s->color.view, w, h, (VkRect2D){{0, 0}, {(uint32_t)w, (uint32_t)h}}, o, ts)) fg_scene_ok = 0;
     dst_ok = 0;
 }
 static int fg_in_chain(uint32_t addr) {
@@ -288,20 +318,20 @@ static int fg_image(Img *im, VkFormat fmt, int w, int h) {
     return img_create(im, (uint32_t)w, (uint32_t)h, 1, fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                       VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
 }
+static int fg_set_ok;                     /* fg_over's descriptors are for these images */
 static int fg_images(int w, int h) {
     static VkFormat fmt;
     if (fg_wh[0] == w && fg_wh[1] == h && fmt == sc_fmt) return 1;
     fg_wh[0] = fg_wh[1] = 0;
     if (!fg_image(&fg_hud, sc_fmt, w, h) || !fg_image(&fg_mv, VK_FORMAT_R16G16_SFLOAT, w, h) || !fg_image(&fg_z, VK_FORMAT_R32_SFLOAT, w, h)) return 0;
+    if (!fg_image(&fg_ui, sc_fmt, w, h) || !fg_image(&fg_full, sc_fmt, w, h) || !fg_image(&fg_mix[0], sc_fmt, w, h) || !fg_image(&fg_mix[1], sc_fmt, w, h)) return 0;
+    fg_set_ok = 0;
     fg_wh[0] = w; fg_wh[1] = h; fmt = sc_fmt;
     return 1;
 }
 /* vectors and depth in window pixels; the game's picture is at x, y, w, h of it */
 static int fg_map(VkCommandBuffer cb, Frame *f, int x, int y, int w, int h) {
-    static VkPipeline pm, pz;
-    if (!pm) pm = fx_pipeline(VK_FORMAT_R16G16_SFLOAT, spv_fgmap_frag, sizeof spv_fgmap_frag);
-    if (!pz) pz = fx_pipeline(VK_FORMAT_R32_SFLOAT, spv_fgmap_frag, sizeof spv_fgmap_frag);
-    if (!pm || !pz) return 0;
+    if (!fg_pipes()) return 0;
     for (int i = 0; i < 2; i++) {
         VkDeviceSize o;
         FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o);
@@ -313,8 +343,86 @@ static int fg_map(VkCommandBuffer cb, Frame *f, int x, int y, int w, int h) {
         barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         VkDescriptorImageInfo s = {depth_sampler, from->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, t[3] = {s, s, s};
         VkRect2D all = {{0, 0}, {(uint32_t)fg_wh[0], (uint32_t)fg_wh[1]}};
-        if (!fx_pass(i ? pz : pm, to->view, fg_wh[0], fg_wh[1], all, o, t)) return 0;
+        if (!fx_pass(fg_pipe[1 + i], to->view, fg_wh[0], fg_wh[1], all, o, t)) return 0;
         barrier(cb, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     return 1;
 }
+/* the HUD alone into fg_ui: s is the finished surface, its alpha what the HUD covers; fg_full and fg_hud: with and without HUD */
+static int fg_layer(VkCommandBuffer cb, Frame *f, Surface *s, int x, int y, int w, int h) {
+    VkDeviceSize o;
+    if (!fg_pipes()) return 0;
+    FxUBO *u = ring_alloc(&f->ubo, sizeof(FxUBO), pprops.limits.minUniformBufferOffsetAlignment, &o);
+    if (!u) return 0;
+    memset(u, 0, sizeof *u);
+    u->opt[0] = 3; u->opt[2] = (float)s->hw; u->opt[3] = (float)s->hh;
+    u->area[0] = (float)x; u->area[1] = (float)y; u->area[2] = (float)w; u->area[3] = (float)h;
+    Img *from[3] = {&s->color, &fg_full, &fg_hud};
+    VkDescriptorImageInfo t[3];
+    for (int i = 0; i < 3; i++) {
+        barrier(cb, from[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        t[i] = (VkDescriptorImageInfo){depth_sampler, from[i]->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
+    barrier(cb, &fg_ui, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (!fx_pass(fg_pipe[3], fg_ui.view, fg_wh[0], fg_wh[1], (VkRect2D){{0, 0}, {(uint32_t)fg_wh[0], (uint32_t)fg_wh[1]}}, o, t)) return 0;
+    barrier(cb, &fg_ui, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return 1;
+}
+#ifdef _WIN32
+/* fg_ui over a frame in between (GENERAL), in the library's command buffer. That one is recorded inside the present call, after
+ * this frame's fence: its descriptors and constants are its own, and only written again with new images. */
+static void fg_over(VkCommandBuffer cb, VkImage to) {
+    static Ring ub; static VkDescriptorPool pool; static VkDescriptorSet set;
+    static int failed;
+    const uint32_t w = (uint32_t)fg_wh[0], h = (uint32_t)fg_wh[1];
+    if (failed) return;
+    if (!pool) {
+        VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6}};
+        VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 1, 2, ps};
+        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, 0, 1, &fx_dsl};
+        if (vkCreateDescriptorPool(dev, &pi, 0, &pool) != VK_SUCCESS) { failed = 1; return; }
+        ai.descriptorPool = pool;
+        if (vkAllocateDescriptorSets(dev, &ai, &set) != VK_SUCCESS || !ring_create(&ub, sizeof(FxUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) { failed = 1; return; }
+        FxUBO *u = (FxUBO *)ub.map;
+        memset(u, 0, sizeof *u);
+        u->opt[0] = 4; u->area[2] = u->area[3] = 1;
+    }
+    if (!fg_set_ok) {
+        q_idle();
+        VkDescriptorBufferInfo bi = {ub.buf, 0, sizeof(FxUBO)};
+        VkDescriptorImageInfo a = {depth_sampler, fg_mix[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, b = {depth_sampler, fg_ui.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet wr[7];
+        memset(wr, 0, sizeof wr);
+        for (uint32_t i = 0; i < 7; i++) {
+            wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstSet = set; wr[i].dstBinding = i; wr[i].descriptorCount = 1;
+            wr[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            if (i) wr[i].pImageInfo = i == 1 ? &a : &b; else wr[i].pBufferInfo = &bi;
+        }
+        vkUpdateDescriptorSets(dev, 7, wr, 0, 0);
+        fg_set_ok = 1;
+    }
+    VkImageCopy cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+    raw_barrier(cb, to, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+    raw_barrier(cb, fg_mix[0].img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyImage(cb, to, VK_IMAGE_LAYOUT_GENERAL, fg_mix[0].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+    raw_barrier(cb, fg_mix[0].img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    raw_barrier(cb, fg_mix[1].img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = fg_mix[1].view; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = (VkRect2D){{0, 0}, {w, h}}; ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
+    uint32_t dof = 0;
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &ri.renderArea);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, fg_pipe[3]);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, fx_pl, 0, 1, &set, 1, &dof);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    raw_barrier(cb, fg_mix[1].img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vkCmdCopyImage(cb, fg_mix[1].img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    raw_barrier(cb, to, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+}
+#endif
