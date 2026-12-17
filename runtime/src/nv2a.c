@@ -629,6 +629,14 @@ static void pfifo_kick(uint32_t put) {
     stats_dump();
 }
 
+/* for the watchdog (sched.c): where the pusher stands and the fence D3D waits for (device + 0x2C next, [+ 0x30] last reached) */
+void nv2a_hang_dump(void) {
+    uint32_t dev = RD32(0x3A96E8);
+    LOG("[watchdog] pusher get %08X, put %08X, trapped %d (pending %08X); interrupts %X enabled %X; D3D writes at %08X, fence next %X reached %X\n",
+        pb_get, *reg(NV_USER_PUT), pb_trapped, pb_put_pending, *reg(0x400100), *reg(0x140), dev ? RD32(dev) : 0,
+        dev ? RD32(dev + 0x2C) : 0, dev ? RD32(RD32(dev + 0x30)) : 0);
+}
+
 static void vblank_late(void);
 
 static uint32_t pmc_pending(void) {   /* PMC_INTR_0: which units have an interrupt waiting */

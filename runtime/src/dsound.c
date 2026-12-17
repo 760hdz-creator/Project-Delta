@@ -110,6 +110,7 @@ typedef struct {
     int qh, qn;
     Fmt fmt;
     int paused;
+    int release;                 /* FlushEx with a release: 1 fading out, 2 done (silent until Flush) */
     Levels lv;
     uint32_t callback, context;  /* DSSTREAMDESC lpfnCallback / lpvContext: run on packet completion */
     uint32_t outbuf;             /* SetOutputBuffer: a mix-in buffer (XACT 3D sounds: shots, impacts, speech). The
@@ -386,7 +387,7 @@ static void mix_voice(Voice *v, float *out, int n) {
 
 static int g_gaps; static double g_gap_ms;   /* streams that ran dry and went on */
 static void mix_stream(Stream *s, float *out, int n) {
-    if (!s->guest || s->paused || !s->fifo) return;
+    if (!s->guest || s->paused || !s->fifo || s->release == 2) return;
     float gl = s->lv.gl, gr = s->lv.gr;
     if (s->outbuf) {   /* routed into a mix-in buffer: that buffer's levels (volume, 3D bins) times the stream volume */
         for (int i = 0; i < g_nvoices; i++)
@@ -401,6 +402,7 @@ static void mix_stream(Stream *s, float *out, int n) {
     if (f->tag != WAVE_FORMAT_PCM_ || !f->block_align) return;
     double step = (double)(s->freq ? s->freq : f->rate) / OUT_RATE * pitch3d(&s->lv);
     if (!s->started) { s->cl = gl; s->cr = gr; }
+    if (s->release) gl = gr = 0;
     float tl = gl, tr = gr, dl = (gl - s->cl) / n, dr = (gr - s->cr) / n;
     gl = s->cl; gr = s->cr; s->cl = tl; s->cr = tr;
     for (int i = 0; i < n; i++) {
@@ -491,6 +493,7 @@ static void mix(int16_t *dst, int n) {
     for (int i = 0; i < g_nvoices; i++)
         if (g_voices[i].playing) mix_voice(&g_voices[i], acc, n);
     for (int i = 0; i < g_nstreams; i++) mix_stream(&g_streams[i], acc, n);
+    for (int i = 0; i < g_nstreams; i++) if (g_streams[i].release == 1) g_streams[i].release = 2;   /* faded out over this block */
     static int gap_t;
     if ((gap_t += n) >= 10 * OUT_RATE) {
         if (g_gaps) LOG("[dsound] %d gaps in streams in 10 s, %.0f ms\n", g_gaps, g_gap_ms);
@@ -659,7 +662,7 @@ static void stream_complete(X86Context *c, Stream *s) {
 static void stream_flush(X86Context *c, Stream *s) {
     EnterCriticalSection(&g_lock);
     s->rd = s->wr;
-    s->dry = 0; s->started = 0;
+    s->dry = 0; s->started = 0; s->release = 0;
     LeaveCriticalSection(&g_lock);
     while (s->qn) stream_complete_head(c, s, XMEDIAPACKET_STATUS_FLUSHED);
 }
@@ -697,11 +700,21 @@ int dsound_vcall(X86Context *c, uint32_t va) {
         ret_std(c, 2, 0);
         return 1;
     }
-    case 3: /* HRESULT GetStatus(this, DWORD *): XMO_STATUSF_ACCEPT_INPUT_DATA while a packet slot is free */
+    case 3: { /* HRESULT GetStatus(this, DWORD *), bits as in the library (0x32C40B): 1 a packet slot is free, 0x10000 playing,
+             * 0x20000 paused, 0x40000 starved (also paused), 0x80000 the release of FlushEx is done. XACT ends a stopped
+             * track at the last one: without it the menu music went on for ever, also under the extras' movies. */
         stream_complete(c, s);
-        if (ARG(1)) WR32(ARG(1), s->qn < (int)(s->maxpk ? s->maxpk : 8) && s->qn < STREAM_QUEUE ? 1 : 0);
+        uint32_t st = s->qn < (int)(s->maxpk ? s->maxpk : 8) && s->qn < STREAM_QUEUE ? 1 : 0;
+        EnterCriticalSection(&g_lock);
+        if (s->release == 2) st |= 0x80000;
+        else if (s->paused) st |= 0x20000;
+        else if (s->qn) st |= 0x10000;
+        else if (s->dry) st |= 0x60000;
+        LeaveCriticalSection(&g_lock);
+        if (ARG(1)) WR32(ARG(1), st);
         ret_std(c, 2, 0);
         return 1;
+    }
     case 4: { /* HRESULT Process(this, XMEDIAPACKET *in, XMEDIAPACKET *out): queued, completes once played */
         uint32_t pk = ARG(1);
         stream_complete(c, s);
@@ -984,7 +997,11 @@ int dsound_hle(X86Context *c, uint32_t va) {
         default: break;   /* SetLFO, SetEG, SetFilter: no effect */
         }
         LeaveCriticalSection(&g_lock);
-        if (va == 0x328C55) stream_flush(c, s);                                           /* FlushEx(REFERENCE_TIME, flags) */
+        if (va == 0x328C55) {   /* FlushEx(REFERENCE_TIME, flags): 1 async, 2 release then flush, 4 release, and the caller flushes */
+            if (dslog()) LOG("[dsound] stream %08X FlushEx flags %X\n", s->guest, ARG(3));
+            if (ARG(3) & 4) { EnterCriticalSection(&g_lock); if (!s->release) s->release = s->paused || !s->qn ? 2 : 1; LeaveCriticalSection(&g_lock); }
+            else stream_flush(c, s);
+        }
         ret_std(c, nargs, 0);
         return 1;
     }

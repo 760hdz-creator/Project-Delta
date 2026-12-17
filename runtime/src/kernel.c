@@ -727,6 +727,8 @@ K(100, KeDisconnectInterrupt) {
 }
 
 void kernel_raise_irq(int level) { irq_pending |= 1u << level; }
+int kernel_irql(void) { return irql; }
+uint32_t kernel_irq_pending(void) { return irq_pending; }
 K(46, HalReadWritePCISpace) {
     /* (Bus, Slot, Register, Buffer, Length, WritePCISpace): reads return zeros */
     if (!ARG(5)) memset(g_mem + ARG(3), 0, ARG(4));

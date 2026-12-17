@@ -562,6 +562,8 @@ class Emitter:
     def spin_loop(self, lo, hi):
         """Short backward loop that only polls memory (no calls, no stores) and reads a global: a spin-wait on a
         value another thread or an interrupt changes. Cooperative scheduling must yield there."""
+        if lo in (0x39A860, 0x39AA30):   # D3D waits for a fence through a register: the game froze there
+            return True
         body = [i for va, i in self.f.insns.items() if lo <= va <= hi]
         if not body or len(body) > 24 or any(i is None for i in body):
             return False

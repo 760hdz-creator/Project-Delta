@@ -461,5 +461,16 @@ Played at 4K, scale 6, RC_FX=3, RC_PBR, RC_SMOOTH, RC_FG=4. Reported: faces with
 - Freeze, sound gone too: D3D waits at 0x39A850 until register 0x400B10 and the fence number in memory agree. Subchannel 5 method 0x310
   writes that register; nv2a.c ignored it. Only when the push buffer gets full, so now and then (about 2 of 16 runs, more at low
   frame rates). Checked: 530,000 fences in PRO, GEO_01A, GEO_03A, none differ. The wait itself did not come up again in 7 runs.
+- The freeze came back once after that: the register was only half of it. The interrupt level (irql) is global in kernel.c. The DPC
+  thread could lose its time slice in the middle of a DPC, the game's thread then ran at level 2, its software-method trap
+  (pb_trapped) got no interrupt service, and D3D waited in memory at 0x39AA30, a loop that never yields. Now sched_maybe_yield does
+  not switch at level 2 or above (100 ms at most), and the lifter puts a yield in both fence loops (lift.py spin_loop).
+  Checked by forcing a switch at every chance inside DPCs: frozen after 13 s before, 120 s without a freeze with the yields alone.
+  Then 3 normal runs of GEO_01A over 130 s each.
+- "[watchdog]" in the log: a guest thread ran for 5 s without a pause. It prints the pusher, the fence, the interrupts and the
+  host addresses (sched.c, nv2a_hang_dump). A freeze that RC_THREADDUMP cannot show, because the scheduler itself is stuck.
+- Menu music went on under an extras movie and played twice afterwards: XACT stops a track with FlushEx flags 5 (async + release) and
+  waits for "release done" (0x80000) in the stream's GetStatus, which only ever said "ready". dsound.c reports all bits of the
+  library's own GetStatus (0x32C40B) now and fades the stream out over one block. Any music stopped that way was affected.
 - RC_THREADDUMP=60 in test runs finds such a freeze: symbolize the host addresses with llvm-symbolizer (base 0x140000000).
 - Frame rate at these settings in GEO_03A: 32 to 45 fps with a view full of figures, 60 otherwise (RTX 4080 SUPER).

@@ -133,7 +133,14 @@ void sched_maybe_yield(void) {
      * on a phone in busy scenes) */
     static uint32_t n;
     if (!current || (++n & 31)) return;
-    if (sched_now_100ns() - slice_start >= 10000) rc_sched_yield();
+    uint64_t run = sched_now_100ns() - slice_start;
+    if (run < 10000) return;
+    /* Not inside an interrupt or DPC, as on the Xbox: the level (irql) is global here, and when the DPC thread paused in the
+     * middle of one, the game's thread could not have its GPU interrupt serviced and froze for good (D3D 0x39AA30). A handler
+     * that polls for another thread still gets out after 100 ms. */
+    extern int kernel_irql(void);
+    if (kernel_irql() >= 2 && run < 1000000) return;
+    rc_sched_yield();
 }
 uint32_t sched_thread_object(GThread *t) { return t->kthread; }
 
@@ -258,13 +265,59 @@ static void idle_sleep(void) {
 #ifdef __ANDROID__
 static GThread *last_run;
 #endif
+#ifdef _WIN32
+/* A guest thread that spins in memory never comes back to the scheduler and the game freezes for good. After 5 s without a
+ * round, say once in the log where it is: host return addresses (llvm-symbolizer, base 0x140000000) and the GPU's state. */
+static volatile uint32_t sched_rounds;
+static DWORD WINAPI watchdog(void *guest_thread) {
+    extern void nv2a_hang_dump(void);
+    extern int menu_is_open(void), kernel_irql(void);
+    extern uint32_t kernel_irq_pending(void);
+    uint32_t last = 0; int stuck = 0;
+    for (;;) {
+        Sleep(1000);
+        if (sched_rounds != last || menu_is_open()) { last = sched_rounds; stuck = 0; continue; }
+        if (++stuck != 5) continue;
+        GThread *t = current;
+        LOG("[watchdog] thread %08X (start %08X) has run for 5 s without a pause: frozen? irql %d, interrupts waiting %X\n",
+            t ? t->kthread : 0, t ? t->start : 0, kernel_irql(), kernel_irq_pending());
+        nv2a_hang_dump();
+        DWORD64 pc[24]; int n = 0;
+        CONTEXT c; c.ContextFlags = CONTEXT_FULL;
+        SuspendThread(guest_thread);   /* no LOG until it runs again: it may hold the log's lock */
+        if (GetThreadContext(guest_thread, &c))
+            while (n < 24 && c.Rip) {
+                DWORD64 base, est; void *hd;
+                pc[n++] = c.Rip;
+                PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+                if (!f) break;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &hd, &est, NULL);
+            }
+        ResumeThread(guest_thread);
+        char buf[512]; int k = 0;
+        for (int i = 0; i < n; i++) k += snprintf(buf + k, sizeof buf - k, " +%llX", (unsigned long long)(pc[i] - (uintptr_t)GetModuleHandleA(NULL)));
+        LOG("[watchdog]   host:%s\n", buf);
+    }
+}
+#endif
+
 void sched_run(void) {
+#ifdef _WIN32
+    {
+        HANDLE me = NULL;
+        if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &me, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            CloseHandle(CreateThread(NULL, 0, watchdog, me, 0, NULL));
+    }
+#endif
     sched_now_100ns(); /* start the clock */
     int idle_ok = !(getenv("RC_NOIDLE") && *getenv("RC_NOIDLE") == '1');
     main_fiber = ConvertThreadToFiber(NULL);
     for (;;) {
         int alive = 0;
         uint64_t round_start = sched_now_100ns();
+#ifdef _WIN32
+        sched_rounds++;
+#endif
         for (GThread *t = threads; t; t = t->next) {
             if (t->state == T_DONE) continue;
             alive = 1;
