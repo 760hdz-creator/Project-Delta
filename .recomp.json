@@ -1,0 +1,27 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Star Wars: Republic Commando",
+  "wikidata": "Q862542",
+  "system": "Xbox",
+  "type": "recomp",
+  "original": {
+    "region": "USA"
+  },
+  "project": "Project Delta",
+  "status": "in-progress",
+  "targets": [
+    "Windows"
+  ],
+  "approach": "Original x86 code translated to C by our own recompiler, Vulkan renderer",
+  "maintainers": [
+    {
+      "name": "8gram Labs",
+      "link": "https://8gramlabs.com"
+    }
+  ],
+  "mirrors": [
+    "https://git.8gramlabs.com/8gramlabs/Project-Delta",
+    "https://gitlab.com/octagram-labs-group/Project-Delta"
+  ],
+  "notes": "No release yet: the first one comes once the game can be played from start to finish. Developers can build it from source."
+}
