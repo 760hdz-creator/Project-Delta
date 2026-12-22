@@ -119,6 +119,8 @@ static void pick_glyphs(int pad_present, int pad_used, int kb_used) {
 /* guest XINPUT_STATE: dwPacketNumber, wButtons, bAnalogButtons[8] (A B X Y BLACK WHITE LT RT), sThumbLX LY RX RY */
 volatile int g_invert_x = -1, g_invert_y = -1;   /* set by the F1 menu (-1: RC_INVERTX / RC_INVERTY) */
 static void fill_state(uint32_t dst, int port) {
+    extern void mouse_poll(void);
+    if (port == 0) mouse_poll();   /* mouse.c: mouse look turns the player controller */
     HostXState h;
     memset(&h, 0, sizeof h);
     host_xinput_init();
@@ -153,6 +155,12 @@ static void fill_state(uint32_t dst, int port) {
         if (key('K')) h.ry = -32767;
         if (key('J')) h.rx = -32767;
         if (key('L')) h.rx = 32767;
+        /* PC-shooter keys next to the console layout: Space jump (Y), R reload (X), Ctrl duck (L3) */
+        if (key(VK_SPACE)) analog[3] = 255, kb_used = 1;
+        if (key('R')) analog[2] = 255, kb_used = 1;
+        if (key(VK_CONTROL)) buttons |= 0x40, kb_used = 1;
+        extern void mouse_buttons(uint16_t *, uint8_t *);
+        mouse_buttons(&buttons, analog);
     kb_done:;
     }
     if (port < 2) {   /* RC_INPUT=<s>:<button>[:<dur s>],... scripted pad 0 input (guest seconds; default 0.15 s);

@@ -1155,9 +1155,12 @@ void ControlsTab(ImVec2 a, ImVec2 b)
     const float colW = (b.x - a.x - S(28) - S(12)) * 0.5f;
     float y = a.y + S(52);
     ImGui::SetCursorScreenPos(V(a.x + S(14), y));
-    SwitchCard("Camera", colW, 2, [](float w) {
+    SwitchCard("Camera", colW, 4, [](float w) {
         IniSwitch("c_y", "Invert look up / down", "RC_INVERTY", "1", false, w);
         IniSwitch("c_x", "Invert look left / right", "RC_INVERTX", "1", false, w);
+        // runtime/src/mouse.c: direct mouse look; sensitivity is in the F1 menu
+        IniSwitch("c_m", "Mouse look", "RC_MOUSELOOK", "0", true, w);
+        IniSwitch("c_my", "Invert mouse up / down", "RC_INVERTMOUSE", "1", false, w);
     });
     ImGui::SetCursorScreenPos(V(a.x + S(14) + colW + S(12), y));
     SwitchCard("Controllers", colW, 2, [](float w) {
@@ -1185,11 +1188,13 @@ void ControlsTab(ImVec2 a, ImVec2 b)
         }
         if (ImGui::IsItemHovered()) g_overInteractive = true;
     });
-    y += S(40) + 2 * S(31) + S(8) + S(16);
+    y += S(40) + 4 * S(31) + S(8) + S(16);
     Text(dl, g_fMonoSm, V(a.x + S(14), y), kMuted, "KEYBOARD (PLAYER 1)", S(1.0f));
     y += S(22);
     struct K { const char *key, *pad; };
-    static const K keys[] = {{"W A S D", "Left stick (move)"}, {"I J K L", "Right stick (look)"}, {"Arrow keys", "D-pad (squad orders)"},
+    static const K keys[] = {{"Mouse", "Look"}, {"Left / right mouse", "Fire / zoom"},
+                             {"Middle mouse / wheel", "Alt fire / weapons"}, {"Space / R / Ctrl", "Jump / reload / duck"},
+                             {"W A S D", "Left stick (move)"}, {"I J K L", "Right stick (look)"}, {"Arrow keys", "D-pad (squad orders)"},
                              {"Enter", "START"}, {"Backspace", "BACK"}, {"Z", "A"}, {"X", "B"}, {"C", "X"}, {"V", "Y"},
                              {"F", "Black (RB)"}, {"G", "White (LB)"}, {"Q", "Left trigger"}, {"E", "Right trigger"}, {"F1 / Esc", "Recomp settings menu"}};
     const int n = int(sizeof keys / sizeof keys[0]);

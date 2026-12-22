@@ -474,3 +474,34 @@ Played at 4K, scale 6, RC_FX=3, RC_PBR, RC_SMOOTH, RC_FG=4. Reported: faces with
   library's own GetStatus (0x32C40B) now and fades the stream out over one block. Any music stopped that way was affected.
 - RC_THREADDUMP=60 in test runs finds such a freeze: symbolize the host addresses with llvm-symbolizer (base 0x140000000).
 - Frame rate at these settings in GEO_03A: 32 to 45 fps with a view full of figures, 60 otherwise (RTX 4080 SUPER).
+
+## Mouse look and mouse buttons (2026-12-21), committed, NOT hand-tested
+User request: PC-shooter mouse aim in every recomp (done first in Blacklist 360 v0.1.5). Delta had no mouse at all.
+- runtime/src/mouse.c. Look is direct: each XInputGetState poll on port 0 (hle.c fill_state -> mouse_poll) adds the raw
+  counts to the player controller's Rotation (FRotator ints, 65536 = 360 deg; pitch + = up). No stick curve, no
+  XBoxPlayerInput joystick acceleration, no top speed. 0.032 deg/count x RC_MOUSESENS (same scale as Blacklist).
+  Pitch clamped to the stick's limits, measured: +18000 up, -16384 down (the game does not clamp a written pitch).
+  The pad's right stick still turns (JoyU/JoyV -> aMouseX/aMouseY Speed 600 in DefaultCtrl.ini; full stick ~46000
+  units/s).
+- Reflection (no symbols): GObjObjects = TArray at 0x43DD4C (28235 objects in GEO_01A; count is 29 bits + flags),
+  UObject +4 index, +0x20 FNameEntry * (text +0xC), +0x24 class; UField super +0x30, next +0x28; UStruct children
+  +0x3C; UProperty offset = high 16 bits of +0x38. Found at run time (mouse.c find_layout: Actor's super is Object,
+  Actor.Rotation = Location + 12) and logged "[mouse] layout". Player = the PlayerController subclass object with
+  Player != 0 (GEO_01A: CTPlayer, Rotation +0x144, Pawn +0x284, Player +0x374, Level +0x94, LevelInfo.Pauser +0x3A8).
+  Re-found when the object leaves GObjObjects or changes class (level change).
+- Off while Level.Pauser != 0 (game's pause menu and hint popups pause), while our F1 menu is open, and with no Pawn.
+  Non-pausing game UI (LEVELBOOT's profile-name keyboard) does NOT stop it.
+- Raw input in gpu_vulkan.c wndproc -> mouse_wndproc: cursor hidden and clipped while focused (fullscreen at once,
+  windowed after a click in the window; that click is eaten), released on focus loss / F1 menu (100 ms timer).
+  Never captured with RC_INPUT or RC_HEADLESS (scripted runs). Buttons: left RT (fire), right R3 (zoom, "fov 0"),
+  middle B (alt fire), wheel steps the D-pad weapon slots 1 2 3 5. Extra keys (hle.c): Space Y (jump), R X (reload),
+  Ctrl L3 (duck).
+- Settings: F1 menu rows Mouse look / Mouse sensitivity (0.25-5) / Mouse up/down (RC_MOUSELOOK, RC_MOUSESENS,
+  RC_INVERTMOUSE); launcher Controls tab: Mouse look + Invert mouse switches and the key list (compile-checked only;
+  the no-payload build overwrote dist/ProjectDelta-Setup-0.1.0.exe).
+- Verified (GEO_01A, RC_LEVELBOOT, RC_MOUSE_TEST="cx,cy,first,last[;...]" counts/s in guest seconds, RC_MOUSELOG=1):
+  yaw = counts x 5.825 exactly (3200 counts/s x 2 s -> 37288 units), view renders turned and pitched (out/mouse shots),
+  pitch stops at the limit, F1 menu open = no turn. Recipe: RC_INPUT="10:START:0.6,20:START:0.6,30:A:0.6,34:START:0.6,
+  54:A:0.6,57:A:0.6" (A dismisses the bacta hint that pauses at ~51 s), gameplay from ~55 s.
+- Not tested: a real mouse by hand, mouse buttons, wheel weapon steps, windowed capture, other maps, level change,
+  death/respawn, turrets, sniper zoom sensitivity, co-op (port 1 never gets the mouse).

@@ -161,11 +161,16 @@ static void text(int x, int y, const char *s, uint32_t rgb) {
 }
 
 /* ------------------------------------------------------------------ items */
-enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FG, IT_REFLEX, IT_MSAA, IT_FXAA, IT_AO, IT_FX, IT_PBR, IT_SMOOTH, IT_RIM, IT_FOG, IT_BLUR, IT_ANISO,
+enum { IT_RESUME, IT_FULLSCREEN, IT_FPS, IT_VOLUME, IT_INVX, IT_INVY, IT_MLOOK, IT_MSENS, IT_MINV, IT_FOV, IT_QUALITY, IT_UPSCALE, IT_SCALE, IT_FG, IT_REFLEX, IT_MSAA, IT_FXAA, IT_AO, IT_FX, IT_PBR, IT_SMOOTH, IT_RIM, IT_FOG, IT_BLUR, IT_ANISO,
        IT_SHARPEN, IT_CRT, IT_BRIGHT, IT_CONTRAST, IT_COLOR, IT_MOOD, IT_HDR, IT_HDRWHITE, IT_HDRHL, IT_HD, IT_QUIT, IT_COUNT };
 /* rows that are only a list of values for one variable; the launcher (installer/ui.cpp) has the same lists */
 typedef struct { int it; const char *label, *key; int n, def; const char *name[16], *val[16]; } Choice;
 static const Choice choices[] = {
+    /* mouse.c: direct mouse look (the view turns exactly as far as the mouse moves) */
+    {IT_MLOOK, "Mouse look", "RC_MOUSELOOK", 2, 0, {"On", "Off"}, {"", "0"}},
+    {IT_MSENS, "Mouse sensitivity", "RC_MOUSESENS", 10, 3, {"0.25", "0.5", "0.75", "1", "1.25", "1.5", "2", "3", "4", "5"},
+     {"0.25", "0.5", "0.75", "", "1.25", "1.5", "2", "3", "4", "5"}},
+    {IT_MINV, "Mouse up/down", "RC_INVERTMOUSE", 2, 0, {"Normal", "Inverted"}, {"", "1"}},
     {IT_FOV, "Field of view", "RC_FOV", 6, 0, {"Original", "100", "105", "110", "115", "120"}, {"", "100", "105", "110", "115", "120"}},
     {IT_UPSCALE, "Upscaling", "RC_UPSCALE", 16, 0,
      {"Off", "FSR 3 Native", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Perform.", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Perform.", "DLSS Ultra",

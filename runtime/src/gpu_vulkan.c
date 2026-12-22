@@ -82,6 +82,9 @@ static void toggle_fullscreen(HWND h) {
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    extern int mouse_wndproc(HWND, UINT, WPARAM, LPARAM, LRESULT *);
+    LRESULT mres;
+    if (!g_creating && mouse_wndproc(h, m, w, l, &mres)) return mres;   /* mouse.c: raw input, cursor capture */
     switch (m) {
     case WM_CLOSE: LOG("[gpu] window closed\n"); ExitProcess(0);
     case WM_KEYDOWN: {
